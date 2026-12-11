@@ -18,10 +18,11 @@ def _p_ge(k, mu):
     return 1 - sum(math.exp(-mu) * mu**i / math.factorial(i) for i in range(k))
 
 
-def special_markets(lam, mat=None):
-    """Yarı bazlı ve birleşik pazarlar: {ad: olasılık}"""
+def special_markets(lam, mat=None, share=None):
+    """Yarı bazlı ve birleşik pazarlar: {ad: olasılık}. share = golün ilk yarıya düşen payı (yoksa %45)."""
     lh, la = lam
-    h1, a1, h2, a2 = lh * H1, la * H1, lh * (1 - H1), la * (1 - H1)
+    s1 = share or H1
+    h1, a1, h2, a2 = lh * s1, la * s1, lh * (1 - s1), la * (1 - s1)
     t1, t2 = h1 + a1, h2 + a2
     p = {
         "İY 0.5 Üst": _p_ge(1, t1),
@@ -86,18 +87,20 @@ def prop_candidates(match, props):
     return out
 
 
+MIN_EDGE = 0.05  # profesyonel eşik: değer en az %5
+
+
+def _real(c, min_edge=MIN_EDGE):
+    return c["Gerçek"] and c.get("Tür") in ("ana", "prop") and c.get("Değer") is not None and c["Değer"] >= min_edge and c["p"] >= 0.30
+
+
 def top_picks(pool, n=10):
-    real = [c for c in pool if c["Gerçek"] and c.get("Tür") == "ana" and c["Yıldız"] and c["Yıldız"] >= 2 and c["p"] >= 0.3]
-    real.sort(key=lambda c: (-c["Yıldız"], -c["Değer"]))
-    seen, out = set(), []
-    for c in real:
-        if c["mid"] in seen:
-            continue
-        seen.add(c["mid"])
-        out.append(c)
-        if len(out) >= n:
-            break
-    return out
+    """Tekli değer bahisleri: gerçek oran, değer ≥ %5, her maçtan en değerli tek seçim."""
+    best = {}
+    for c in pool:
+        if _real(c) and (c["mid"] not in best or c["Değer"] > best[c["mid"]]["Değer"]):
+            best[c["mid"]] = c
+    return sorted(best.values(), key=lambda c: -c["Değer"])[:n]
 
 
 # ------------------------------------------------------------------ kombine
@@ -119,30 +122,17 @@ def _greedy(pool, key, n, used=None, cond=lambda c: True):
 
 
 def kombine(pool):
-    """3 kupon: Güvenli, Dengeli, Değer avcısı. Her maçtan tek seçim, kuponlar arası maç tekrarı en aza iner."""
-    real = [c for c in pool if c["Gerçek"] and c.get("Tür") == "ana"]
+    """Profesyonel kombineler: yalnız gerçek oran, en fazla 2-3 maç, beklenen değeri pozitif."""
     out = []
-    used = set()
-    # 1) Güvenli: yüksek olasılık, makul oran
-    g = _greedy(real, lambda c: c["p"] + 0.5 * max(-0.05, c["Değer"]), 4, used,
-                lambda c: c["p"] >= 0.68 and c["Oran"] >= 1.2 and c["Değer"] >= -0.04)
-    if len(g) >= 2:
-        g = g[:4] if math.prod(c["Oran"] for c in g[:3]) < 2.0 else g[:3]
-        out.append(("Güvenli", "Yüksek olasılıklı seçimler; düşük oran, en sık tutması beklenen kupon.", _combo(g)))
-        used |= {c["mid"] for c in g}
-    # 2) Dengeli: olasılık ve değer birlikte
-    d = _greedy(real, lambda c: c["p"] * (1 + c["Değer"]), 4, used, lambda c: 0.5 <= c["p"] < 0.8 and c["Değer"] >= 0)
-    if len(d) < 3:
-        d = _greedy(real, lambda c: c["p"] * (1 + c["Değer"]), 4, None, lambda c: 0.5 <= c["p"] < 0.8 and c["Değer"] >= -0.02)
-    if len(d) >= 2:
-        out.append(("Dengeli", "Olasılık ile değer dengeli; orta oran.", _combo(d[:4])))
-        used |= {c["mid"] for c in d}
-    # 3) Değer avcısı: en yüksek beklenen değer
-    v = _greedy(real, lambda c: c["Değer"], 3, used, lambda c: c["Değer"] > 0.02 and c["p"] >= 0.3)
-    if len(v) < 2:
-        v = _greedy(real, lambda c: c["Değer"], 3, None, lambda c: c["Değer"] > 0.02 and c["p"] >= 0.3)
-    if len(v) >= 2:
-        out.append(("Değer avcısı", "Oranın, hesaplanan olasılıktan en yüksek olduğu seçimler; tutma şansı düşük, uzun vadede kazançlı.", _combo(v)))
+    v2 = _greedy(pool, lambda c: c["Değer"], 2, None, lambda c: _real(c))
+    if len(v2) == 2:
+        out.append(("2'li değer kombinesi", "Günün en değerli iki seçimi (farklı maçlar, ikisi de değer ≥ %5).", _combo(v2)))
+    g2 = _greedy(pool, lambda c: c["p"], 2, None, lambda c: _real(c, 0.0) and c["p"] >= 0.62)
+    if len(g2) == 2:
+        out.append(("Güvenli 2'li", "Olasılığı en yüksek, beklenen değeri eksi olmayan iki seçim.", _combo(g2)))
+    v3 = _greedy(pool, lambda c: c["Değer"], 3, None, lambda c: _real(c, 0.07))
+    if len(v3) == 3:
+        out.append(("3'lü değer kombinesi", "Üç seçim de değer ≥ %7. Daha riskli, daha yüksek oran.", _combo(v3)))
     return out
 
 
