@@ -7,6 +7,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 from __future__ import annotations
 
 import math
+import re
 from itertools import combinations
 
 H1 = 0.45  # golün ilk yarıya düşen payı
@@ -44,25 +45,49 @@ def special_markets(lam, mat=None):
 
 
 # ------------------------------------------------------------------ havuz
-def candidates(match, recs, extra, conf, sport="⚽"):
-    """Bir maçın tüm seçimleri: gerçek oranlı olanlar + özel pazarlar (tahmini oran)."""
+def soccer_kod(key):
+    m = re.fullmatch(r"([ÜA])(\d+(?:\.\d+)?)", key)
+    if m:
+        return (m[1], float(m[2]))
+    return (key,)
+
+
+def _base(match, sport):
+    return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport}
+
+
+def candidates(match, recs, extra, conf, sport="⚽", tstat=None):
+    """Bir maçın tüm seçimleri: gerçek oranlı olanlar + özel/istatistik pazarları (tahmini oran)."""
     out = []
     for r in recs:
         if "Asya" in r["Bahis"] or not r.get("Olasılık"):
             continue  # iade ihtimali olan çizgiler kupona uygun değil
-        out.append({"Maç": match["label"], "mid": match["id"], "Saat": match["time"], "Spor": sport, "Bahis": r["Bahis"],
-                    "p": r["Olasılık"], "Oran": r["En iyi oran"], "Gerçek": True, "Site": r.get("Site"),
-                    "Değer": r["Olasılık"] * r["En iyi oran"] - 1, "Yıldız": r.get("Yıldız", 1), "Güven": conf})
+        kod = r.get("kod") or soccer_kod(r["Bahis"])
+        out.append({**_base(match, sport), "Bahis": r["Bahis"], "kod": kod, "p": r["Olasılık"], "Oran": r["En iyi oran"],
+                    "Gerçek": True, "Site": r.get("Site"), "Değer": r["Olasılık"] * r["En iyi oran"] - 1,
+                    "Yıldız": r.get("Yıldız", 1), "Güven": conf, "Tür": "ana"})
     for name, p in (extra or {}).items():
         if 0.03 < p < 0.97:
-            o = round(max(1.02, MARGIN / p), 2)
-            out.append({"Maç": match["label"], "mid": match["id"], "Saat": match["time"], "Spor": sport, "Bahis": name, "p": p,
-                        "Oran": o, "Gerçek": False, "Site": "tahmini", "Değer": None, "Yıldız": None, "Güven": conf})
+            out.append({**_base(match, sport), "Bahis": name, "kod": ("SPC", name), "p": p, "Oran": round(max(1.02, MARGIN / p), 2),
+                        "Gerçek": False, "Site": "tahmini", "Değer": None, "Yıldız": None, "Güven": conf, "Tür": "özel"})
+    for t in tstat or []:
+        out.append({**_base(match, sport), "Bahis": t["Bahis"], "kod": t["kod"], "p": t["p"], "Oran": round(max(1.02, MARGIN / t["p"]), 2),
+                    "Gerçek": False, "Site": "tahmini", "Değer": None, "Yıldız": None, "Güven": conf, "Tür": "ist", "kat": t["kat"]})
+    return out
+
+
+def prop_candidates(match, props):
+    out = []
+    for r in props:
+        out.append({**_base(match, "🏀"), "Bahis": f"{r['Oyuncu']} ({r['Takım']}) {r['İstatistik']} {r['Seçim']} {r['Çizgi']:g}",
+                    "kod": ("PP", r["pid"], r["İstatistik"], r["Seçim"], r["Çizgi"]), "p": r["Olasılık"], "Oran": r["Oran"],
+                    "Gerçek": r["Gerçek çizgi"], "Site": r["Site"], "Değer": r["Değer"], "Yıldız": r["Yıldız"], "Güven": 0.65,
+                    "Tür": "prop", "pid": r["pid"], "hit": r["Son 10"]})
     return out
 
 
 def top_picks(pool, n=10):
-    real = [c for c in pool if c["Gerçek"] and c["Yıldız"] and c["Yıldız"] >= 2 and c["p"] >= 0.3]
+    real = [c for c in pool if c["Gerçek"] and c.get("Tür") == "ana" and c["Yıldız"] and c["Yıldız"] >= 2 and c["p"] >= 0.3]
     real.sort(key=lambda c: (-c["Yıldız"], -c["Değer"]))
     seen, out = set(), []
     for c in real:
@@ -95,7 +120,7 @@ def _greedy(pool, key, n, used=None, cond=lambda c: True):
 
 def kombine(pool):
     """3 kupon: Güvenli, Dengeli, Değer avcısı. Her maçtan tek seçim, kuponlar arası maç tekrarı en aza iner."""
-    real = [c for c in pool if c["Gerçek"]]
+    real = [c for c in pool if c["Gerçek"] and c.get("Tür") == "ana"]
     out = []
     used = set()
     # 1) Güvenli: yüksek olasılık, makul oran
@@ -169,7 +194,7 @@ def system_coupon(pool, mode, n=10):
         cond = lambda c: c["Bahis"] in HALF and 0.2 <= c["p"] <= 0.55 and c["Oran"] >= 1.9 and c["Spor"] == "⚽"
         key = lambda c: c["p"] * (1.15 if c["Bahis"] in PREF else 1) * (0.7 + 0.3 * c["Güven"])
     else:
-        cond = lambda c: 1.8 <= c["Oran"] <= 4.5 and c["p"] >= 0.25 and (not c["Gerçek"] or c["Değer"] >= -0.03)
+        cond = lambda c: c.get("Tür") in ("ana", "özel") and 1.8 <= c["Oran"] <= 4.5 and c["p"] >= 0.25 and (not c["Gerçek"] or c["Değer"] >= -0.03)
         key = lambda c: (c["p"] * c["Oran"] if c["Gerçek"] else c["p"] * c["Oran"] - 0.03) + 0.1 * c["Güven"]
     sel = _greedy(pool, key, n, None, cond)
     if len(sel) < 5:
@@ -180,3 +205,62 @@ def system_coupon(pool, mode, n=10):
     ok = [o for o in opts if o["k tutunca (x birim)"] >= o["Kombinasyon"] and o["Tutma ihtimali"] >= 0.08]
     rec = min(ok, key=lambda o: o["k"]) if ok else max(opts, key=lambda o: o["Tutma ihtimali"] * o["k tutunca (x birim)"] / o["Kombinasyon"])
     return {"secimler": sel, "secenekler": opts, "oneri": rec, "gercek": all(c["Gerçek"] for c in sel)}
+
+
+
+# ------------------------------------------------------------- istatistik kuponları
+STAT_GROUPS = [("Korner kuponu", ("corners",)), ("Kart kuponu", ("cards",)), ("Şut & isabetli şut kuponu", ("total", "on")),
+               ("Kaleci kurtarışı kuponu", ("saves",))]
+
+
+def stat_coupons(pool, n=4):
+    out = []
+    for title, kats in STAT_GROUPS:
+        cand = [c for c in pool if c.get("Tür") == "ist" and c.get("kat") in kats and 0.68 <= c["p"] <= 0.93 and c["Oran"] >= 1.15]
+        sel = _greedy(cand, lambda c: c["p"] * (0.8 + 0.2 * c["Güven"]) + 0.03 * c["Oran"], n)
+        if len(sel) >= 2:
+            out.append((title, _combo(sel)))
+    return out
+
+
+# ------------------------------------------------------------- NBA oyuncu kuponları
+def _pick_props(cand, key, n, per_game=2, used_players=()):
+    chosen, games, players = [], {}, set(used_players)
+    for c in sorted(cand, key=key, reverse=True):
+        if c["pid"] in players or games.get(c["mid"], 0) >= per_game:
+            continue
+        chosen.append(c)
+        players.add(c["pid"])
+        games[c["mid"]] = games.get(c["mid"], 0) + 1
+        if len(chosen) >= n:
+            break
+    return chosen
+
+
+def _hit(c):
+    try:
+        a, b = c["hit"].split("/")
+        return int(a) / max(1, int(b))
+    except (ValueError, AttributeError):
+        return 0.5
+
+
+def prop_coupons(pool):
+    props = [c for c in pool if c.get("Tür") == "prop"]
+    out, used = [], set()
+    g = _pick_props([c for c in props if c["p"] >= 0.66 and _hit(c) >= 0.7], lambda c: c["p"] + 0.2 * _hit(c), 3)
+    if len(g) >= 2:
+        out.append(("Güvenli oyuncu kuponu", "Olasılığı ve son 10 maç isabeti yüksek çizgiler.", _combo(g)))
+        used |= {c["pid"] for c in g}
+    d = _pick_props([c for c in props if 0.58 <= c["p"] and _hit(c) >= 0.6], lambda c: c["p"] * c["Oran"], 4, used_players=used)
+    if len(d) >= 2:
+        out.append(("Dengeli oyuncu kuponu", "Orta olasılık, daha yüksek oran.", _combo(d)))
+        used |= {c["pid"] for c in d}
+    v = _pick_props([c for c in props if c["Gerçek"] and (c["Değer"] or 0) > 0.03], lambda c: c["Değer"], 3, used_players=used)
+    if len(v) >= 2:
+        out.append(("Değer oyuncu kuponu", "Sitenin çizgisine göre değer bulunan seçimler.", _combo(v)))
+    else:
+        v = _pick_props([c for c in props if c["p"] >= 0.6 and c["Yıldız"] >= 2], lambda c: c["Yıldız"] + c["p"], 5, used_players=used)
+        if len(v) >= 3:
+            out.append(("Yüksek oranlı oyuncu kuponu", "5 seçimlik, daha yüksek toplam oran.", _combo(v)))
+    return out
