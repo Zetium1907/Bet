@@ -248,21 +248,27 @@ def guard(fn):
     return w
 
 
-def show_alerts(key, alerts, minute_now):
+def register_alerts(key, alerts, prefix=""):
+    """Yeni uyarıları akışa ekler; yeni (orta/yüksek) uyarıları döndürür."""
     feed = ss.feed.setdefault(key, [])
     seen = ss.seen.setdefault(key, {})
     now = datetime.now(TZ)
-    fresh = False
+    fresh = []
     for al in alerts:
         if al["key"] not in seen:
             seen[al["key"]] = True
             al["at"] = now.strftime("%H:%M:%S")
             al["ts"] = now.timestamp()
             feed.insert(0, al)
-            st.toast(al["title"], icon="🚨" if al["level"] == "high" else "⚠️")
-            fresh = fresh or al["level"] in ("high", "mid")
-    if fresh and ss.get("sound", True):
-        st.audio(beep(), format="audio/wav", autoplay=True)
+            st.toast((prefix + " · " if prefix else "") + al["title"], icon="🚨" if al["level"] == "high" else "⚠️")
+            if al["level"] in ("high", "mid"):
+                fresh.append(al)
+    return fresh
+
+
+def render_feed(key):
+    feed = ss.feed.get(key) or []
+    now = datetime.now(TZ)
     st.markdown("#### Uyarılar")
     if not feed:
         st.write("Henüz uyarı yok; izleniyor.")
@@ -275,6 +281,26 @@ def show_alerts(key, alerts, minute_now):
         out.append(f"<div class='al {al['level']}{new}'><b>{html.escape(str(m))} · {html.escape(al['title'])}</b>"
                    f"<div style='margin-top:4px'>{html.escape(al['body'])}</div><small>{al.get('at', '')}</small></div>")
     st.markdown("".join(out), unsafe_allow_html=True)
+
+
+def beep_once():
+    if ss.get("sound", True):
+        st.audio(beep(), format="audio/wav", autoplay=True)
+
+
+def radar_table(rows):
+    st.markdown("#### 📡 Tüm canlı maçlar")
+    st.dataframe(green(pd.DataFrame(rows), ("Son uyarı",)), hide_index=True, width="stretch")
+    st.caption("Takip açıkken tüm canlı maçlar arka planda izlenir. 🎯 açıksa uyarı gelen maç otomatik açılır; "
+               "🔔 = son 5 dakikada uyarı var.")
+
+
+def _last_alert(key):
+    f = ss.feed.get(key) or []
+    if not f:
+        return "", ""
+    recent = "🔔 " if datetime.now(TZ).timestamp() - f[0].get("ts", 0) < 300 else ""
+    return recent, f[0]["title"]
 
 
 def rec_table(recs, value_col=True):
@@ -557,25 +583,60 @@ def show_soccer(a):
 
 @guard
 def soccer_live_tab():
-    lst = espn.soccer_live(leagues)
-    if not lst:
-        st.info("Şu an seçili liglerde canlı maç yok.")
-        return
-    eid = st.selectbox("Canlı maç", [e["id"] for e in lst], format_func=lambda i: soccer_label(next(e for e in lst if e["id"] == i)))
-    ev = next(e for e in lst if e["id"] == eid)
-    track = st.toggle("Takibi başlat", value=True, help=f"Her {interval} sn'de güncellenir.")
-    try:
-        pre = c_soccer_analysis(ev, market_w, odds_key, 0)
-    except Exception:
-        pre = None
+    c = st.columns(2)
+    track = c[0].toggle("Takibi başlat", value=True, help=f"Her {interval} sn'de tüm canlı maçlar güncellenir.")
+    auto = c[1].toggle("🎯 Uyarı gelen maça otomatik geç", value=True, key="auto_s")
+    ss.setdefault("pre_lam", {})
 
     @st.fragment(run_every=interval if track else None)
     def panel():
-        S = espn.soccer_summary(ev["_lg"], eid, ttl=max(10, interval - 5))
-        s = soccer.live_state(S)
-        h = ss.hist.setdefault(f"s{eid}", [])
-        soccer.update_history(h, s)
-        r = soccer.live_analyze(s, h, pre["lam"] if pre else None, espn.espn_odds_list(S))
+        lst = espn.soccer_live(leagues)
+        if not lst:
+            st.info("Şu an seçili liglerde canlı maç yok.")
+            return
+        ids = [e["id"] for e in lst]
+        byid = {e["id"]: e for e in lst}
+        cur = ss.get("live_sel_s")
+        scanned = espn.pmap(lambda e: (e, espn.soccer_summary(e["_lg"], e["id"], ttl=max(10, interval - 5))), lst, workers=8)
+        states, jump, any_fresh, rows = {}, None, False, []
+        for e, S in scanned:
+            if not S:
+                continue
+            s = soccer.live_state(S)
+            h = ss.hist.setdefault(f"s{e['id']}", [])
+            soccer.update_history(h, s)
+            books = espn.espn_odds_list(S)
+            r = soccer.live_analyze(s, h, ss.pre_lam.get(e["id"]), books)
+            states[e["id"]] = (s, r, books)
+            nm = f"{s['teams']['home']['name']} – {s['teams']['away']['name']}"
+            fresh = register_alerts(f"s{e['id']}", r["alerts"], nm)
+            if fresh:
+                any_fresh = True
+                hi = any(f["level"] == "high" for f in fresh)
+                if e["id"] != cur and (jump is None or hi):
+                    jump = (e["id"], nm, fresh[0]["title"])
+            bell, last = _last_alert(f"s{e['id']}")
+            rows.append({"Maç": f"{bell}🏠 {nm} ✈️", "Skor": f"{r['score'][0]}-{r['score'][1]}", "Dk": s["clock"] or "", "Son uyarı": last})
+        if any_fresh:
+            beep_once()
+        if auto and jump and datetime.now(TZ).timestamp() - ss.get("jump_ts_s", 0) > 90:  # 90 sn'de bir geçişten fazla değil
+            ss["jump_ts_s"] = datetime.now(TZ).timestamp()
+            ss.live_sel_s = jump[0]
+            st.toast(f"🎯 {jump[1]} açıldı: {jump[2]}", icon="🎯")
+        if ss.get("live_sel_s") not in ids:
+            ss.live_sel_s = ids[0]
+        eid = st.selectbox("Canlı maç", ids, key="live_sel_s", format_func=lambda i: soccer_label(byid[i]))
+        ev = byid[eid]
+        if eid not in ss.pre_lam:
+            try:
+                ss.pre_lam[eid] = c_soccer_analysis(ev, market_w, odds_key, 0)["lam"]
+            except Exception:
+                ss.pre_lam[eid] = None
+        if eid not in states:
+            st.warning("Bu maçın verisi alınamadı.")
+            return
+        s, _, books = states[eid]
+        r = soccer.live_analyze(s, ss.hist[f"s{eid}"], ss.pre_lam.get(eid), books)
         hn, an = s["teams"]["home"]["name"], s["teams"]["away"]["name"]
         st.markdown(score_html(hn, an, r["score"][0], r["score"][1],
                                f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}",
@@ -585,13 +646,14 @@ def soccer_live_tab():
               ("Kart (maç sonu)", f"{r['exp_k']:.1f}"), ("Beklenen skor", f"{r['exp_final'][0]:.1f} – {r['exp_final'][1]:.1f}")])
         st.markdown(f"**Baskı ({r['window']})** — 🏠 {html.escape(hn)} {pct(r['share'])} · ✈️ {html.escape(an)} {pct(1 - r['share'])} · tempo {pct(r['inten'])} (ortalama %100)")
         st.progress(min(1.0, max(0.0, r["share"])))
-        show_alerts(f"s{eid}", r["alerts"], r["minute"])
+        render_feed(f"s{eid}")
         H, A = s["stats"]["home"], s["stats"]["away"]
         names = [("İsabetli şut", "on"), ("Toplam şut", "total"), ("Bloklanan şut", "blocked"), ("Korner", "corners"), ("Orta", "crosses"),
                  ("Topla oynama %", "poss"), ("Faul", "fouls"), ("Sarı kart", "yc"), ("Kırmızı kart", "rc"), ("Tahmini xG", "xg")]
         with st.expander("İstatistikler", expanded=False):
             st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {hn}": f"{H[k]:.2f}" if k == "xg" else f"{H[k]:.0f}",
                                         f"✈️ {an}": f"{A[k]:.2f}" if k == "xg" else f"{A[k]:.0f}"} for n, k in names]), hide_index=True, width="stretch")
+        radar_table(rows)
     panel()
 
 
@@ -725,41 +787,70 @@ def show_nba(d):
 
 @guard
 def nba_live_tab():
-    lst = espn.nba_live()
-    if not lst:
-        st.info("Şu an canlı NBA maçı yok.")
-        return
-    eid = st.selectbox("Canlı maç", [e["id"] for e in lst], format_func=lambda i: nba_label(next(e for e in lst if e["id"] == i)))
-    ev = next(e for e in lst if e["id"] == eid)
-    try:
-        pre = c_nba_analysis(ev, market_w, odds_key, 0)
-    except Exception:
-        pre = None
-    track = st.toggle("Takibi başlat", value=True, key="nt")
+    c = st.columns(2)
+    track = c[0].toggle("Takibi başlat", value=True, key="nt")
+    auto = c[1].toggle("🎯 Uyarı gelen maça otomatik geç", value=True, key="auto_n")
+    ss.setdefault("pre_g", {})
 
     @st.fragment(run_every=interval if track else None)
     def panel():
-        S = espn.nba_summary(eid, ttl=max(10, interval - 5))
-        s = nba.live_state(S)
-        h = ss.hist.setdefault(f"n{eid}", [])
-        nba.update_history(h, s)
-        r = nba.live_analyze(s, h, (pre or {}).get("g"), None)
+        lst = espn.nba_live()
+        if not lst:
+            st.info("Şu an canlı NBA maçı yok.")
+            return
+        ids = [e["id"] for e in lst]
+        byid = {e["id"]: e for e in lst}
+        cur = ss.get("live_sel_n")
+        scanned = espn.pmap(lambda e: (e, espn.nba_summary(e["id"], ttl=max(10, interval - 5))), lst, workers=8)
+        states, jump, any_fresh, rows = {}, None, False, []
+        for e, S in scanned:
+            if not S:
+                continue
+            s = nba.live_state(S)
+            h = ss.hist.setdefault(f"n{e['id']}", [])
+            nba.update_history(h, s)
+            r = nba.live_analyze(s, h, ss.pre_g.get(e["id"]), None)
+            states[e["id"]] = s
+            T = s["teams"]
+            nm = f"{T['home'].get('abbr')} – {T['away'].get('abbr')}"
+            fresh = register_alerts(f"n{e['id']}", r["alerts"], nm)
+            if fresh:
+                any_fresh = True
+                hi = any(f["level"] == "high" for f in fresh)
+                if e["id"] != cur and (jump is None or hi):
+                    jump = (e["id"], nm, fresh[0]["title"])
+            bell, last = _last_alert(f"n{e['id']}")
+            rows.append({"Maç": f"{bell}🏠 {nm} ✈️", "Skor": f"{s['score'][0]:.0f}-{s['score'][1]:.0f}",
+                         "Dk": f"Ç{s['period']} {s['clock']}", "Son uyarı": last})
+        if any_fresh:
+            beep_once()
+        if auto and jump and datetime.now(TZ).timestamp() - ss.get("jump_ts_n", 0) > 90:  # 90 sn'de bir geçişten fazla değil
+            ss["jump_ts_n"] = datetime.now(TZ).timestamp()
+            ss.live_sel_n = jump[0]
+            st.toast(f"🎯 {jump[1]} açıldı: {jump[2]}", icon="🎯")
+        if ss.get("live_sel_n") not in ids:
+            ss.live_sel_n = ids[0]
+        eid = st.selectbox("Canlı maç", ids, key="live_sel_n", format_func=lambda i: nba_label(byid[i]))
+        if eid not in ss.pre_g:
+            try:
+                ss.pre_g[eid] = c_nba_analysis(byid[eid], market_w, odds_key, 0)["g"]
+            except Exception:
+                ss.pre_g[eid] = None
+        if eid not in states:
+            st.warning("Bu maçın verisi alınamadı.")
+            return
+        s = states[eid]
+        r = nba.live_analyze(s, ss.hist[f"n{eid}"], ss.pre_g.get(eid), None)
         T = s["teams"]
         st.markdown(score_html(T["home"].get("name"), T["away"].get("name"), f"{s['score'][0]:.0f}", f"{s['score'][1]:.0f}",
                                f"{s['period']}. çeyrek · {html.escape(str(s['clock']))} · güncellendi {datetime.now(TZ):%H:%M:%S}",
-                               T["home"].get("logo"), T["away"].get("logo")),
-                    unsafe_allow_html=True)
+                               T["home"].get("logo"), T["away"].get("logo")), unsafe_allow_html=True)
         kpis([("Tahmini toplam", f"{r['proj_t']:.0f}"), ("Çizgi", f"{r['line']:g}" if r["line"] else "—"),
               ("Üst olasılığı", pct(r["p_over"]) if r["p_over"] is not None else "—"), ("48 dk tempo", f"{r['pace48']:.0f}" if r["pace48"] else "—"),
               (f"🏠 {T['home'].get('abbr')} kazanır", pct(r["p_home"])), ("Kalan dk", f"{r['rem']:.0f}")])
-        show_alerts(f"n{eid}", r["alerts"], None)
-        if r["players"]:
-            st.markdown("#### Oyuncu çizgileri")
-            st.dataframe(pd.DataFrame([{**x, "Tahmini bitiş": f"{x['Tahmini bitiş']:.1f}", "Üst %": pct(x["Üst %"]),
-                                        "Şu an": f"{x['Şu an']:.0f}", "Dakika": f"{x['Dakika']:.0f}"} for x in r["players"]]),
-                         hide_index=True, width="stretch")
+        render_feed(f"n{eid}")
+        radar_table(rows)
     panel()
-
 
 
 # ================================================================ GÜNÜN ÖNERİLERİ
