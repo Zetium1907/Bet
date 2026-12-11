@@ -154,6 +154,19 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
         add("Model ↔ oranlar ayrışıyor", "Maç", f"Model farkı {m_model:+.1f}, piyasa {m_mkt:+.1f}: kadro haberi fiyatlanmış olabilir", -1)
 
     p_home = Phi(mu_m / SIG_MARGIN)
+    pin = next((b for b in books if "pinnacle" in (b.get("bm") or "").lower()), None)
+    sharp = {}
+    if pin:
+        mk = pin.get("mk") or {}
+        if mk.get("1") and mk.get("2"):
+            i1, i2 = 1 / mk["1"], 1 / mk["2"]
+            sharp["ML"] = i1 / (i1 + i2)
+        for k, v in mk.items():
+            if k.startswith("Ü") and mk.get("A" + k[1:]):
+                io, iu = 1 / v, 1 / mk["A" + k[1:]]
+                sharp["TOT" + k[1:]] = io / (io + iu)
+        if sharp:
+            add("Keskin referans", "Maç", "Pinnacle'ın marjsız oranları değer hesabına %75 ağırlıkla katıldı", 1)
     recs = []
 
     def rec(name, p, odd, bm, kod=None):
@@ -164,11 +177,12 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
         recs.append({"Bahis": name, "Olasılık": p, "Adil oran": 1 / p, "En iyi oran": odd, "Site": bm, "Değer": edge, "Yıldız": stars, "kod": kod})
 
     def best(key, books_=books):
-        c = [(b["mk"].get(key), b["bm"]) for b in books_ if (b.get("mk") or {}).get(key)]
+        c = [(b["mk"].get(key), b["bm"]) for b in books_ if (b.get("mk") or {}).get(key) and "pinnacle" not in b["bm"].lower()]
         return max(c) if c else (None, None)
 
-    rec(f"Ev {H.get('abbr')} kazanır", p_home, *best("1"), kod=("ML", "home"))
-    rec(f"Dep {A.get('abbr')} kazanır", 1 - p_home, *best("2"), kod=("ML", "away"))
+    pv = 0.75 * sharp["ML"] + 0.25 * p_home if "ML" in sharp else p_home
+    rec(f"Ev {H.get('abbr')} kazanır", pv, *best("1"), kod=("ML", "home"))
+    rec(f"Dep {A.get('abbr')} kazanır", 1 - pv, *best("2"), kod=("ML", "away"))
     if spread is not None:
         pc = Phi((mu_m + spread) / SIG_MARGIN)
         sh_ = max(((b.get("sp_home"), b["bm"]) for b in bk if b.get("sp_home") and b.get("spread") == spread), default=(1.91, "varsayılan"))
@@ -178,6 +192,8 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
     if total:
         po = 1 - Phi((total - mu_t) / SIG_TOTAL)
         lbl = f"{total:g}" if total != int(total) else f"{total:.1f}"
+        if "TOT" + lbl in sharp:
+            po = 0.75 * sharp["TOT" + lbl] + 0.25 * po
         rec(f"Toplam Üst {total:g}", po, *best("Ü" + lbl), kod=("TOT", "Ü", total))
         rec(f"Toplam Alt {total:g}", 1 - po, *best("A" + lbl), kod=("TOT", "A", total))
     if mismatch:
