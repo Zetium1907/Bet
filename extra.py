@@ -5,6 +5,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -137,9 +138,9 @@ def _referee(S):
 
 
 @once
-def referee_table(lg):
-    """Bu sezon ligdeki tüm maçlardan hakem başına kart/faul ortalaması (12 saat önbellek)."""
-    p = CACHE / f"ref_{lg}_{_season_start()}.json"
+def league_scan(lg):
+    """Bu sezon ligdeki tüm bitmiş maçlar: skor, ilk yarı skoru, kutu istatistikleri, hakem (12 saat önbellek)."""
+    p = CACHE / f"scan_{lg}_{_season_start()}.json"
     c = espn._read(p)
     if c and time.time() - c["t"] < 12 * 3600:
         return c["d"]
@@ -148,43 +149,188 @@ def referee_table(lg):
     try:
         sb = get(f"{SITE}/soccer/{lg}/scoreboard", {"dates": f"{start:%Y%m%d}-{today:%Y%m%d}", "limit": 1000}, ttl=6 * 3600) or {}
     except DataError:
-        _STATUS["Hakem verisi"] = "alınamadı"
+        _STATUS["Sezon verisi"] = "alınamadı"
         return c["d"] if c else None
-    evs = [e["id"] for e in sb.get("events") or [] if ((e.get("status") or {}).get("type") or {}).get("state") == "post"]
+    evs = [e for e in sb.get("events") or [] if ((e.get("status") or {}).get("type") or {}).get("state") == "post"]
 
-    def one(eid):
+    def one(e):
         try:
-            return get(f"{SITE}/soccer/{lg}/summary", {"event": eid}, ttl=30 * 86400)
+            return e, get(f"{SITE}/soccer/{lg}/summary", {"event": e["id"]}, ttl=30 * 86400)
         except DataError:
-            return None
+            return e, None
+    import results
     import soccer
-    tab, tot_c, tot_n, tot_f = {}, 0.0, 0, 0.0
-    for S in pmap(one, evs, workers=12):
-        ref = _referee(S)
-        bx, _ = soccer.box_stats(S) if S else ({}, None)
-        if not ref or "home" not in bx or "away" not in bx:
+    rows = []
+    for e, S in pmap(one, evs, workers=12):
+        comp = (e.get("competitions") or [{}])[0]
+        tm = {x.get("homeAway"): x for x in comp.get("competitors") or []}
+        if "home" not in tm or "away" not in tm:
             continue
-        cards = bx["home"].get("cards", 0) + bx["away"].get("cards", 0)
-        fouls = 0.0
-        for t in ((S.get("boxscore") or {}).get("teams") or []):
-            for s in t.get("statistics") or []:
-                if s.get("name") == "foulsCommitted":
-                    fouls += soccer._float(s.get("displayValue"), 0)
-        r = tab.setdefault(ref, {"n": 0, "cards": 0.0, "fouls": 0.0, "home_c": 0.0})
-        r["n"] += 1
-        r["cards"] += cards
-        r["fouls"] += fouls
-        r["home_c"] += bx["home"].get("cards", 0)
-        tot_c += cards
-        tot_f += fouls
-        tot_n += 1
-    d = {"refs": tab, "lg_cards": tot_c / tot_n if tot_n else 4.2, "lg_fouls": tot_f / tot_n if tot_n else 23.0, "n": tot_n}
+        row = {"date": e.get("date"), "h": str((tm["home"].get("team") or {}).get("id")), "a": str((tm["away"].get("team") or {}).get("id")),
+               "hn": (tm["home"].get("team") or {}).get("displayName"), "an": (tm["away"].get("team") or {}).get("displayName"),
+               "hg": soccer._float((tm["home"].get("score") or {}).get("value") if isinstance(tm["home"].get("score"), dict) else tm["home"].get("score")),
+               "ag": soccer._float((tm["away"].get("score") or {}).get("value") if isinstance(tm["away"].get("score"), dict) else tm["away"].get("score")),
+               "h1": None, "box": None, "ref": None, "fouls": None}
+        if S:
+            r = results.soccer_result(S)
+            row["hg"], row["ag"] = r["gh"], r["ga"]
+            row["h1"] = r["h1"]
+            if "home" in r["box"] and "away" in r["box"]:
+                row["box"] = r["box"]
+            row["ref"] = _referee(S)
+            f = 0.0
+            for t in ((S.get("boxscore") or {}).get("teams") or []):
+                for st_ in t.get("statistics") or []:
+                    if st_.get("name") == "foulsCommitted":
+                        f += soccer._float(st_.get("displayValue"), 0)
+            row["fouls"] = f
+        if row["hg"] is not None and row["ag"] is not None:
+            rows.append(row)
     try:
-        p.write_text(json.dumps({"t": time.time(), "d": d}))
+        p.write_text(json.dumps({"t": time.time(), "d": rows}))
     except Exception:
         pass
-    _STATUS["Hakem verisi"] = f"{tot_n} maç tarandı"
-    return d
+    _STATUS["Sezon verisi"] = f"{len(rows)} maç"
+    return rows
+
+
+def _w(iso, half_life=120):
+    d = espn.local_dt(iso)
+    if not d:
+        return 1.0
+    days = max(0.0, (datetime.now(TZ) - d).total_seconds() / 86400)
+    return 0.5 ** (days / half_life)
+
+
+def referee_table(lg):
+    rows = league_scan(lg) or []
+    tab, tot_c, tot_n, tot_f = {}, 0.0, 0, 0.0
+    for r in rows:
+        if not r.get("ref") or not r.get("box"):
+            continue
+        cards = r["box"]["home"].get("cards", 0) + r["box"]["away"].get("cards", 0)
+        t = tab.setdefault(r["ref"], {"n": 0, "cards": 0.0, "fouls": 0.0, "home_c": 0.0})
+        t["n"] += 1
+        t["cards"] += cards
+        t["fouls"] += r.get("fouls") or 0
+        t["home_c"] += r["box"]["home"].get("cards", 0)
+        tot_c += cards
+        tot_f += r.get("fouls") or 0
+        tot_n += 1
+    if not tot_n:
+        return None
+    return {"refs": tab, "lg_cards": tot_c / tot_n, "lg_fouls": tot_f / tot_n, "n": tot_n}
+
+
+# ======================================================== rakip gücüne göre düzeltilmiş model
+def dc_fit(lg, half_life=120, prior=3.0):
+    """Zaman ağırlıklı Poisson güç modeli (Dixon-Coles / Maher tipi).
+    λ_ev = exp(mu + ev_avantajı + hücum_ev + savunma_dep), λ_dep = exp(mu + hücum_dep + savunma_ev).
+    Az maç oynayan takım lig ortalamasına çekilir (prior)."""
+    rows = league_scan(lg) or []
+    rows = [r for r in rows if r.get("hg") is not None]
+    if len(rows) < 30:
+        return None
+    W = [_w(r["date"], half_life) for r in rows]
+    teams = sorted({r["h"] for r in rows} | {r["a"] for r in rows})
+    att = {t: 0.0 for t in teams}
+    de = {t: 0.0 for t in teams}
+    sw = sum(W)
+    mu = math.log(max(0.3, sum(w * r["ag"] for w, r in zip(W, rows)) / sw))
+    home = math.log(max(0.3, sum(w * r["hg"] for w, r in zip(W, rows)) / sw)) - mu
+    for _ in range(60):
+        for t in teams:
+            g = e = 0.0
+            for w, r in zip(W, rows):
+                if r["h"] == t:
+                    g += w * r["hg"]
+                    e += w * math.exp(mu + home + de[r["a"]])
+                elif r["a"] == t:
+                    g += w * r["ag"]
+                    e += w * math.exp(mu + de[r["h"]])
+            base = math.exp(mu)
+            att[t] = math.log((g + prior * base) / (e + prior * base)) if e else 0.0
+        for t in teams:
+            g = e = 0.0
+            for w, r in zip(W, rows):
+                if r["h"] == t:
+                    g += w * r["ag"]
+                    e += w * math.exp(mu + att[r["a"]])
+                elif r["a"] == t:
+                    g += w * r["hg"]
+                    e += w * math.exp(mu + home + att[r["h"]])
+            base = math.exp(mu)
+            de[t] = math.log((g + prior * base) / (e + prior * base)) if e else 0.0
+        ma, md = sum(att.values()) / len(att), sum(de.values()) / len(de)
+        for t in teams:
+            att[t] -= ma
+            de[t] -= md
+        mu = math.log(max(0.2, sum(w * r["ag"] for w, r in zip(W, rows)) / sum(w * math.exp(att[r["a"]] + de[r["h"]]) for w, r in zip(W, rows))))
+        home = math.log(max(0.2, sum(w * r["hg"] for w, r in zip(W, rows)) /
+                            sum(w * math.exp(mu + att[r["h"]] + de[r["a"]]) for w, r in zip(W, rows)))) - mu
+    n = {t: sum(1 for r in rows if t in (r["h"], r["a"])) for t in teams}
+    return {"att": att, "def": de, "mu": mu, "home": home, "n": n, "games": len(rows)}
+
+
+def dc_lambda(lg, hid, aid, neutral=False):
+    m = dc_fit_cached(lg)
+    if not m or hid not in m["att"] or aid not in m["att"]:
+        return None
+    h = 0.0 if neutral else m["home"]
+    lh = math.exp(m["mu"] + h + m["att"][hid] + m["def"][aid])
+    la = math.exp(m["mu"] + m["att"][aid] + m["def"][hid])
+    return {"lh": lh, "la": la, "home_adv": math.exp(m["home"]), "nh": m["n"][hid], "na": m["n"][aid], "games": m["games"],
+            "att_h": math.exp(m["att"][hid]), "def_h": math.exp(m["def"][hid]), "att_a": math.exp(m["att"][aid]), "def_a": math.exp(m["def"][aid])}
+
+
+_DC = {}
+
+
+def dc_fit_cached(lg):
+    c = _DC.get(lg)
+    if c and time.time() - c[0] < 3 * 3600:
+        return c[1]
+    with _lock(f"dc:{lg}"):
+        c = _DC.get(lg)
+        if c and time.time() - c[0] < 3 * 3600:
+            return c[1]
+        m = dc_fit(lg)
+        _DC[lg] = (time.time(), m)
+        return m
+
+
+# ======================================================== sezon boyu takım istatistikleri / yarı payı
+def season_profile(lg, tid, half_life=90):
+    """Zaman ağırlıklı sezon ortalamaları: şut, isabetli şut, kurtarış, korner, kart (yaptığı/yaptırdığı) + gol."""
+    rows = [r for r in (league_scan(lg) or []) if r.get("box") and tid in (r["h"], r["a"])]
+    if len(rows) < 4:
+        return None
+    f, a, sw, g = {}, {}, 0.0, 0.0
+    for r in rows:
+        w = _w(r["date"], half_life)
+        side, opp = ("home", "away") if r["h"] == tid else ("away", "home")
+        for k in ("total", "on", "saves", "corners", "cards"):
+            f[k] = f.get(k, 0) + w * r["box"][side].get(k, 0)
+            a[k] = a.get(k, 0) + w * r["box"][opp].get(k, 0)
+        g += w * (r["hg"] if side == "home" else r["ag"])
+        sw += w
+    return {"n": len(rows), "for": {k: v / sw for k, v in f.items()}, "against": {k: v / sw for k, v in a.items()}, "gf": g / sw}
+
+
+def h1_share(lg, hid, aid):
+    """Maçta golün ilk yarıya düşen payı (iki takımın sezon verisi + lig ortalamasına çekme)."""
+    rows = [r for r in (league_scan(lg) or []) if r.get("h1")]
+    if len(rows) < 30:
+        return None
+    tot = sum(r["hg"] + r["ag"] for r in rows) or 1
+    lg_share = sum(sum(r["h1"]) for r in rows) / tot
+
+    def team(t):
+        rs = [r for r in rows if t in (r["h"], r["a"])]
+        g = sum(r["hg"] + r["ag"] for r in rs)
+        h = sum(sum(r["h1"]) for r in rs)
+        return (h + 12 * lg_share) / (g + 12) if rs else lg_share
+    return max(0.35, min(0.55, (team(hid) + team(aid)) / 2)), lg_share
 
 
 def referee_info(lg, summary):
