@@ -569,3 +569,35 @@ def margin(book):
     if mk.get("1") and mk.get("2") and not mk.get("X"):
         return 1 / mk["1"] + 1 / mk["2"] - 1
     return None
+
+
+
+def oddsapi_nba_books(key, home, away, kickoff):
+    """NBA maç oranları (galibiyet, handikap, toplam) çok siteden; Pinnacle dahil (~3 kredi, 3 saat önbellek)."""
+    if not key:
+        return []
+    try:
+        evs = get(f"{ODDS_API}/sports/basketball_nba/odds",
+                  {"apiKey": key, "regions": "eu", "markets": "h2h,spreads,totals", "oddsFormat": "decimal"}, ttl=3 * 3600) or []
+    except DataError:
+        return []
+    ev = oddsapi_match(evs, home, away, kickoff)
+    out = []
+    for bm in (ev or {}).get("bookmakers") or []:
+        o = {"bm": bm.get("title", "?"), "mk": {}, "line": None, "spread": None, "sp_home": None, "sp_away": None, "open": {}, "live": {}}
+        for m in bm.get("markets") or []:
+            for oc in m.get("outcomes") or []:
+                home_side = same_team(oc.get("name"), ev["home_team"])
+                if m["key"] == "h2h":
+                    o["mk"]["1" if home_side else "2"] = oc.get("price")
+                elif m["key"] == "totals" and oc.get("point") is not None:
+                    o["line"] = float(oc["point"])
+                    o["mk"][("Ü" if oc["name"].lower() == "over" else "A") + _lbl(float(oc["point"]))] = oc.get("price")
+                elif m["key"] == "spreads" and oc.get("point") is not None:
+                    if home_side:
+                        o["spread"], o["sp_home"] = float(oc["point"]), oc.get("price")
+                    else:
+                        o["sp_away"] = oc.get("price")
+        if o["mk"]:
+            out.append(o)
+    return out
