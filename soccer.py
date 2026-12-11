@@ -418,20 +418,34 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
     probs = market_probs(mat)
     p_model = market_probs(score_matrix(*lam_model))
 
-    # 9) güven ---------------------------------------------------------------
-    conf = 0.3 + (0.2 if min(nH, nA) >= 6 else (0.1 if rowH and rowA else 0)) + (0.1 if form.get("home") and form.get("away") else 0)
-    conf += 0.2 if len(books) >= 2 else (0.1 if books else 0)
-    conf += 0.1 if confirmed else 0
+    # 9) analiz güveni: bir bahsin tutma ihtimali DEĞİL, verinin sağlamlığı ----------
+    parts = [("Temel", 0.30)]
+    if min(nH, nA) >= 6 or dc:
+        parts.append(("Yeterli sezon verisi", 0.20))
+    elif rowH and rowA:
+        parts.append(("Az sezon verisi", 0.10))
+    if form.get("home") and form.get("away"):
+        parts.append(("Son 5 maç formu", 0.10))
+    if len(books) >= 2:
+        parts.append((f"{len(books)} sitenin oranı", 0.20))
+    elif books:
+        parts.append(("Tek sitenin oranı", 0.10))
+    else:
+        parts.append(("Oran yok", 0.0))
+    if confirmed:
+        parts.append(("İlk 11'ler belli", 0.10))
     if lam_mkt:
         gap = abs(sum(lam_model) - sum(lam_mkt)) / sum(lam_mkt) + abs(p_model["1"] - fair.get("1", p_model["1"]))
-        conf -= min(0.25, gap * 0.6)
+        pen = min(0.25, gap * 0.6)
+        if pen >= 0.02:
+            parts.append(("Model ile oranlar ayrışıyor", -pen))
         if gap > 0.25:
             add("Model ↔ oranlar ayrışıyor", "Maç", "Oranlar bizim görmediğimiz bir bilgiyi (sakatlık, kadro) fiyatlıyor olabilir", -1)
-    conf = max(0.1, min(0.95, conf))
-
     if sharp:
-        conf = min(0.95, conf + 0.1)
+        parts.append(("Pinnacle referansı", 0.10))
         add("Keskin referans", "Maç", "Pinnacle'ın marjsız oranları değer hesabına %75 ağırlıkla katıldı", 1)
+    conf = max(0.1, min(0.95, sum(v for _, v in parts)))
+
     recs = rate(odds, probs, conf, total_dist(mat), sharp)
     mv = []
     for b in books:
@@ -446,7 +460,7 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             "probs": probs, "fair": fair, "odds": odds, "recs": recs, "factors": factors, "confidence": conf,
             "scores": top_scores(mat), "lineups": lu, "confirmed": confirmed, "moves": mv, "note": note,
             "venue": (gi.get("venue") or {}).get("fullName"), "city": ((gi.get("venue") or {}).get("address") or {}).get("city"),
-            "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books]}
+            "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books], "conf_parts": parts}
 
 
 def rate(odds, probs, conf, dist=None, sharp=None):
