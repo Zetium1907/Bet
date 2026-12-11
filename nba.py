@@ -36,8 +36,9 @@ def game_teams(summary, ev=None):
             sc = sc.get("displayValue")
         rec = c.get("record") or c.get("records") or []
         rec = rec[0].get("summary") if rec and isinstance(rec, list) and isinstance(rec[0], dict) else None
+        logo = t.get("logo") or ((t.get("logos") or [{}])[0].get("href"))
         out[c.get("homeAway")] = {"id": str(t.get("id")), "name": t.get("displayName"), "abbr": t.get("abbreviation"),
-                                  "score": sc, "record": rec}
+                                  "score": sc, "record": rec, "logo": logo}
     return out, comp
 
 
@@ -370,8 +371,8 @@ def live_analyze(s, hist, game=None, tracked=None):
     margin = hs - as_
     blow = abs(margin) >= 18 and e >= 30
     if blow:
-        alert(f"blow-{int(abs(margin) // 5)}", "high", f"Fark {abs(margin):.0f}: yıldızlar erken çıkabilir",
-              "Fark açık kaldıkça ilk 5 oyuncuları 4. çeyrekte dinlenir → bu oyuncuların üst çizgileri riskli.")
+        alert(f"blow-{int(abs(margin) // 5)}", "high", f"Fark {abs(margin):.0f}: maç koptu",
+              f"Yedekler girer, tempo düşebilir → toplam alt eğilimi. {hn if margin > 0 else an} kazanma olasılığı %{(p_home if margin > 0 else 1 - p_home) * 100:.0f}.")
     # oyuncular
     for row in tracked or []:
         pl = s["players"].get(row["pid"])
