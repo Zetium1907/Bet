@@ -155,30 +155,30 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
     p_home = Phi(mu_m / SIG_MARGIN)
     recs = []
 
-    def rec(name, p, odd, bm):
+    def rec(name, p, odd, bm, kod=None):
         if not odd or not p:
             return
         edge = p * odd - 1
         stars = 5 if edge >= 0.07 else 4 if edge >= 0.04 else 3 if edge >= 0.02 else 2 if edge >= 0 else 1
-        recs.append({"Bahis": name, "Olasılık": p, "Adil oran": 1 / p, "En iyi oran": odd, "Site": bm, "Değer": edge, "Yıldız": stars})
+        recs.append({"Bahis": name, "Olasılık": p, "Adil oran": 1 / p, "En iyi oran": odd, "Site": bm, "Değer": edge, "Yıldız": stars, "kod": kod})
 
     def best(key, books_=books):
         c = [(b["mk"].get(key), b["bm"]) for b in books_ if (b.get("mk") or {}).get(key)]
         return max(c) if c else (None, None)
 
-    rec(f"{H.get('abbr')} kazanır", p_home, *best("1"))
-    rec(f"{A.get('abbr')} kazanır", 1 - p_home, *best("2"))
+    rec(f"Ev {H.get('abbr')} kazanır", p_home, *best("1"), kod=("ML", "home"))
+    rec(f"Dep {A.get('abbr')} kazanır", 1 - p_home, *best("2"), kod=("ML", "away"))
     if spread is not None:
         pc = Phi((mu_m + spread) / SIG_MARGIN)
         sh_ = max(((b.get("sp_home"), b["bm"]) for b in bk if b.get("sp_home") and b.get("spread") == spread), default=(1.91, "varsayılan"))
         sa_ = max(((b.get("sp_away"), b["bm"]) for b in bk if b.get("sp_away") and b.get("spread") == spread), default=(1.91, "varsayılan"))
-        rec(f"{H.get('abbr')} {spread:+g}", pc, *sh_)
-        rec(f"{A.get('abbr')} {-spread:+g}", 1 - pc, *sa_)
+        rec(f"Ev {H.get('abbr')} {spread:+g}", pc, *sh_, kod=("HND", "home", spread))
+        rec(f"Dep {A.get('abbr')} {-spread:+g}", 1 - pc, *sa_, kod=("HND", "away", -spread))
     if total:
         po = 1 - Phi((total - mu_t) / SIG_TOTAL)
         lbl = f"{total:g}" if total != int(total) else f"{total:.1f}"
-        rec(f"Üst {total:g}", po, *best("Ü" + lbl))
-        rec(f"Alt {total:g}", 1 - po, *best("A" + lbl))
+        rec(f"Toplam Üst {total:g}", po, *best("Ü" + lbl), kod=("TOT", "Ü", total))
+        rec(f"Toplam Alt {total:g}", 1 - po, *best("A" + lbl), kod=("TOT", "A", total))
     if mismatch:
         for r in recs:
             r["Yıldız"] = min(r["Yıldız"], 2)
