@@ -149,9 +149,13 @@ def fetch_results(selections):
         try:
             if sp == "⚽":
                 S = espn.soccer_summary(lg, mid, ttl=600) if lg else None
-                return mid, soccer_result(S) if S else None
-            S = espn.nba_summary(mid, ttl=600)
-            return mid, nba_result(S) if S else None
+                res = soccer_result(S) if S else None
+            else:
+                S = espn.nba_summary(mid, ttl=600)
+                res = nba_result(S) if S else None
+            if res is not None:
+                res["close"] = espn._best_main(espn.espn_odds_list(S))
+            return mid, res
         except Exception:
             return mid, None
     return dict(espn.pmap(one, list(jobs.items()), workers=8))
@@ -192,3 +196,59 @@ def grade_system(sc, results, unit):
     payout = _esym(odds, k) * unit
     cost = math.comb(n, k) * unit
     return rows, hits >= k, hits, payout, cost
+
+
+def close_key(sel):
+    k = tuple(sel.get("kod") or ())
+    if not k:
+        return None
+    lbl = lambda x: f"{x:g}" if x != int(x) else f"{x:.1f}"
+    if sel["Spor"] == "⚽":
+        if k[0] in ("1", "X", "2"):
+            return k[0]
+        if k[0] in ("Ü", "A"):
+            return k[0] + lbl(k[1])
+        return None
+    if k[0] == "ML":
+        return "1" if k[1] == "home" else "2"
+    if k[0] == "TOT":
+        return k[1] + lbl(k[2])
+    return None
+
+
+def clv(sel, res):
+    if not sel.get("Gerçek") or not res:
+        return None
+    ck = close_key(sel)
+    co = (res.get("close") or {}).get(ck) if ck else None
+    return sel["Oran"] / co - 1 if co else None
+
+
+def roi(b, R, unit):
+    stake = ret = 0.0
+    clvs = []
+    combos = [k for _, _, k in b["kombine"] + b["props"]] + [k for _, k in b["stat"]]
+    for k in combos:
+        _, status, odds = grade_combo(k, R)
+        if status is None:
+            continue
+        stake += unit
+        ret += unit * odds if status is True else (unit if status == "iade" else 0)
+    for _, sc in b["system"]:
+        if not sc:
+            continue
+        _, status, hits, payout, cost = grade_system(sc, R, unit)
+        if status is None:
+            continue
+        stake += cost
+        ret += payout if status else 0
+    seen = set()
+    for c in b["top"] + [s for k in combos for s in k["secimler"]]:
+        key = (c["mid"], str(c.get("kod")))
+        if key in seen:
+            continue
+        seen.add(key)
+        v = clv(c, R.get(c["mid"]))
+        if v is not None and abs(v) < 0.5:
+            clvs.append(v)
+    return {"stake": stake, "ret": ret, "clv": sum(clvs) / len(clvs) if clvs else None}
