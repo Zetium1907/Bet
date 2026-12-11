@@ -221,7 +221,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -262,6 +262,15 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             f"→ taban {lh:.2f} – {la:.2f}" + (" (tarafsız saha)" if neutral else ""))
     else:
         add("Sezon verisi", "Maç", "Puan tablosu bulunamadı, lig ortalaması kullanıldı", -1)
+
+    # 1a) rakip gücüne göre düzeltilmiş, zaman ağırlıklı sezon modeli ---------
+    if dc:
+        w = min(dc["nh"], dc["na"]) / (min(dc["nh"], dc["na"]) + 4)
+        lh = w * dc["lh"] + (1 - w) * lh
+        la = w * dc["la"] + (1 - w) * la
+        add("Sezon güç modeli (rakip gücüne göre, son maçlar ağır)", "Maç",
+            f"{H['name']} hücum ×{dc['att_h']:.2f} savunma ×{dc['def_h']:.2f} · {A['name']} hücum ×{dc['att_a']:.2f} savunma ×{dc['def_a']:.2f} · "
+            f"ligin ev avantajı ×{dc['home_adv']:.2f} → {dc['lh']:.2f} – {dc['la']:.2f} ({dc['games']} maç, ağırlık %{w * 100:.0f})", 0)
 
     # 1b) xG (Understat) ----------------------------------------------------
     xh, xa = (xg or (None, None))
@@ -399,6 +408,8 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
     # 8) piyasa ---------------------------------------------------------------
     odds = build_odds(books)
     fair = fair_probs(odds)
+    pin = next((b for b in books if "pinnacle" in (b.get("bm") or "").lower()), None)
+    sharp = fair_probs(build_odds([pin])) if pin else {}
     lam_mkt = fit_market(fair)
     lam = lam_model
     if lam_mkt:
@@ -418,7 +429,10 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             add("Model ↔ oranlar ayrışıyor", "Maç", "Oranlar bizim görmediğimiz bir bilgiyi (sakatlık, kadro) fiyatlıyor olabilir", -1)
     conf = max(0.1, min(0.95, conf))
 
-    recs = rate(odds, probs, conf, total_dist(mat))
+    if sharp:
+        conf = min(0.95, conf + 0.1)
+        add("Keskin referans", "Maç", "Pinnacle'ın marjsız oranları değer hesabına %75 ağırlıkla katıldı", 1)
+    recs = rate(odds, probs, conf, total_dist(mat), sharp)
     mv = []
     for b in books:
         op, now = b.get("open") or {}, b.get("mk") or {}
@@ -435,10 +449,20 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books]}
 
 
-def rate(odds, probs, conf, dist=None):
+def rate(odds, probs, conf, dist=None, sharp=None):
+    """Değer: en iyi oran × olasılık − 1. Pinnacle varsa olasılık = %75 Pinnacle (marjsız) + %25 model."""
     recs = []
+    sharp = sharp or {}
     for k, d in odds.items():
+        others = [x for x in d["all"] if "pinnacle" not in x[0].lower()]
+        if sharp and not others:
+            continue  # yalnız Pinnacle'da olan pazar: referanstır, oynanacak oran değil
+        if "pinnacle" in (d["best_bm"] or "").lower() and others:
+            alt = max(others, key=lambda x: x[1])
+            d = {**d, "best_bm": alt[0], "best": alt[1]}
         p = probs.get(k)
+        if p is not None and k in sharp:
+            p = 0.75 * sharp[k] + 0.25 * p
         fair_odd = 1 / p if p else None
         edge = p * d["best"] - 1 if p else None
         mm = re.fullmatch(r"([ÜA])(\d+(?:\.\d+)?)", k)
@@ -451,7 +475,7 @@ def rate(odds, probs, conf, dist=None):
             stars = min(stars, 3)
         name = k if k in probs else f"{k} (Asya çizgisi)"
         recs.append({"Bahis": name, "Olasılık": p, "Adil oran": fair_odd, "En iyi oran": d["best"], "Site": d["best_bm"],
-                     "Değer": edge, "Yıldız": stars,
+                     "Değer": edge, "Yıldız": stars, "Ref": "Pinnacle" if k in sharp else "model",
                      "Risk": "Düşük" if p >= 0.65 else "Orta" if p >= 0.45 else "Yüksek" if p >= 0.25 else "Çok yüksek"})
     recs.sort(key=lambda r: (-r["Yıldız"], -r["Değer"]))
     return recs
