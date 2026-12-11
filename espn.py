@@ -469,3 +469,32 @@ def weather(city, kickoff):
                 "kar": (h.get("snowfall") or [0] * len(h["time"]))[i]}
     except Exception:
         return None
+
+
+# ------------------------------------------------- geçmiş maç (takım istatistiği)
+LEAGUE_NAME_SLUG = [
+    ("champions league", "uefa.champions"), ("europa league", "uefa.europa"), ("conference league", "uefa.europa.conf"),
+    ("premier league", "eng.1"), ("laliga", "esp.1"), ("la liga", "esp.1"), ("serie a", "ita.1"),
+    ("super lig", "tur.1"), ("süper lig", "tur.1"), ("fa cup", "eng.fa"), ("carabao", "eng.league_cup"),
+    ("efl cup", "eng.league_cup"), ("copa del rey", "esp.copa_del_rey"), ("coppa italia", "ita.coppa_italia"),
+    ("turkish cup", "tur.cup"), ("türkiye kupası", "tur.cup"),
+]
+
+
+def soccer_past_summary(eid, hint_lg, league_name=None):
+    """Bitmiş bir maçın özeti; farklı turnuva olabilir, sırayla dener. Uzun süre önbellekte kalır."""
+    tries = []
+    ln = (league_name or "").lower()
+    for k, slug in LEAGUE_NAME_SLUG:
+        if k in ln:
+            tries.append(slug)
+            break
+    tries += [hint_lg, "all"]
+    for slug in dict.fromkeys(tries):
+        try:
+            d = get(f"{SITE}/soccer/{slug}/summary", {"event": eid}, ttl=14 * 86400)
+        except DataError:
+            continue
+        if d and (d.get("boxscore") or {}).get("teams"):
+            return d
+    return None
