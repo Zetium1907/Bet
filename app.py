@@ -20,30 +20,49 @@ import nba
 import soccer
 import coupons
 import results
+import extra
 from espn import SOCCER, TZ, DataError
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
 st.markdown("""<style>
-:root{--navy:#0a1f44;--navy2:#13306b;--yel:#ffd60a;--grn:#22c55e}
-.stApp,[data-testid="stAppViewContainer"],[data-testid="stHeader"]{background:var(--navy)!important}
-[data-testid="stSidebar"]{background:#0d2654!important}
-.stApp,.stApp p,.stApp span,.stApp label,.stApp li,.stApp h1,.stApp h2,.stApp h3,.stApp h4,.stApp div[data-testid="stMarkdownContainer"],
-[data-testid="stCaptionContainer"]{color:var(--yel)!important}
-.block-container{padding-top:3.2rem;max-width:1200px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:.4rem 0 .8rem}
-.kpi{border:1px solid rgba(255,214,10,.35);background:var(--navy2);border-radius:10px;padding:8px 10px}
-.kpi b{display:block;font-size:1.3rem;line-height:1.2;color:var(--grn)!important}.kpi span{font-size:.78rem;opacity:.85}
-.sub{opacity:.8;font-size:.88rem}
-.sb{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;background:var(--navy2);border:1px solid rgba(255,214,10,.4);
-border-radius:12px;padding:10px 12px;margin:.3rem 0}
-.sb .tm{display:flex;flex-direction:column;gap:2px;min-width:0}.sb .tm:last-child{text-align:right}
-.sb small{font-size:.7rem;letter-spacing:.04em;opacity:.85}.sb b{font-size:1.05rem;overflow-wrap:anywhere}
-.sb .sc{font-size:1.9rem;font-weight:800;white-space:nowrap;color:#fff!important}
-.pick{color:var(--grn)!important;font-weight:700}
-.al{border-radius:10px;padding:10px 12px;margin:8px 0;color:#fff!important;border:1px solid rgba(255,255,255,.25)}
-.al *{color:#fff!important}.al.high{background:#b91c1c}.al.mid{background:#c2410c}.al.low{background:#1d4ed8}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap');
+:root{--navy:#081a3a;--navy2:#0f2a5c;--navy3:#163a7a;--yel:#ffd60a;--yel2:#ffe680;--grn:#2ee27a;--line:rgba(255,214,10,.22)}
+html,body,.stApp,button,input,textarea,select{font-family:'Inter',system-ui,sans-serif!important}
+.stApp,[data-testid="stAppViewContainer"]{background:radial-gradient(1200px 600px at 10% -10%,#163a7a 0%,transparent 60%),var(--navy)!important}
+[data-testid="stHeader"]{background:transparent!important}
+[data-testid="stSidebar"]{background:linear-gradient(180deg,#0f2a5c,#081a3a)!important;border-right:1px solid var(--line)}
+.stApp,.stApp p,.stApp span,.stApp label,.stApp li,.stApp h1,.stApp h2,.stApp h3,.stApp h4,
+.stApp div[data-testid="stMarkdownContainer"],[data-testid="stCaptionContainer"]{color:var(--yel)!important}
+[data-testid="stCaptionContainer"]{opacity:.75}
+.block-container{padding-top:3rem;max-width:1180px}
+h4{font-weight:800!important;letter-spacing:-.01em;border-left:4px solid var(--yel);padding-left:.55rem!important;margin-top:1.2rem!important}
+.hero{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;margin:0 0 10px;border-radius:16px;
+background:linear-gradient(135deg,#163a7a 0%,#0f2a5c 55%,#081a3a 100%);border:1px solid var(--line);box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.hero b{font-size:1.35rem;font-weight:800;letter-spacing:-.02em}.hero small{display:block;opacity:.8;font-size:.8rem;margin-top:2px}
+.hero .dot{width:10px;height:10px;border-radius:50%;background:var(--grn);box-shadow:0 0 0 4px rgba(46,226,122,.2)}
+[data-testid="stTabs"] button[role="tab"]{border-radius:999px;padding:6px 12px;margin-right:4px}
+[data-testid="stTabs"] button[aria-selected="true"]{background:rgba(255,214,10,.12)}
+[data-testid="stVerticalBlockBorderWrapper"]{border-radius:16px!important;border-color:var(--line)!important;
+background:linear-gradient(180deg,rgba(22,58,122,.55),rgba(15,42,92,.35))}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin:.45rem 0 .9rem}
+.kpi{border:1px solid var(--line);background:linear-gradient(180deg,var(--navy3),var(--navy2));border-radius:14px;padding:9px 11px}
+.kpi b{display:block;font-size:1.28rem;line-height:1.2;font-weight:800;color:var(--grn)!important;font-variant-numeric:tabular-nums}
+.kpi span{font-size:.74rem;opacity:.85}
+.sub{opacity:.8;font-size:.86rem}
+.sb{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;border:1px solid var(--line);border-radius:18px;
+padding:12px 14px;margin:.35rem 0;background:linear-gradient(135deg,#163a7a,#0f2a5c);box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.sb .tm{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}.sb .tm.r{align-items:flex-end;text-align:right}
+.sb img{width:40px;height:40px;object-fit:contain;filter:drop-shadow(0 2px 4px rgba(0,0,0,.4))}
+.sb small{font-size:.66rem;font-weight:600;opacity:.8}.sb b{font-size:1rem;font-weight:700;overflow-wrap:anywhere;line-height:1.2}
+.sb .sc{font-size:2rem;font-weight:800;white-space:nowrap;color:#fff!important;font-variant-numeric:tabular-nums}
+.chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.78rem;font-weight:600;margin:2px 4px 2px 0;
+background:rgba(255,214,10,.12);border:1px solid var(--line)}
+.chip.hot{background:rgba(255,99,71,.18);border-color:rgba(255,99,71,.5)}
+.al{border-radius:14px;padding:11px 13px;margin:8px 0;border:1px solid rgba(255,255,255,.2);box-shadow:0 6px 18px rgba(0,0,0,.25)}
+.al,.al *{color:#fff!important}.al.high{background:linear-gradient(135deg,#dc2626,#991b1b)}
+.al.mid{background:linear-gradient(135deg,#ea580c,#9a3412)}.al.low{background:linear-gradient(135deg,#2563eb,#1e3a8a)}
 .al.new{animation:blink 1s steps(2,start) infinite}
-@keyframes blink{50%{opacity:.25}}
+@keyframes blink{50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){.al.new{animation:none}}
 [data-testid="stAudio"]{height:0;overflow:hidden;opacity:0}
 </style>""", unsafe_allow_html=True)
@@ -82,12 +101,16 @@ with st.sidebar:
     if odds_key and q:
         st.caption(f"Odds API kalan kredi: {q.get('remaining')} ({q.get('at')})")
     market_w = st.slider("Oranlara güven", 0.0, 1.0, 0.6, 0.05, help="Bahis piyasası genelde en iyi tahmindir. 0 = sadece model.")
+    bankroll = st.number_input("Kasa (TL)", min_value=0.0, value=1000.0, step=100.0, help="Önerilen bahis tutarı (Kelly) için.")
+    kelly_f = st.select_slider("Kelly oranı", [0.1, 0.25, 0.5], value=0.25, format_func=lambda x: {0.1: "1/10 (temkinli)", 0.25: "1/4 (önerilen)", 0.5: "1/2 (agresif)"}[x])
     interval = st.select_slider("Canlı yenileme (sn)", [20, 30, 45, 60, 90, 120], value=45)
     leagues = st.multiselect("Futbol ligleri", list(SOCCER), default=list(SOCCER), format_func=SOCCER.get)
     ss.sound = st.toggle("🔔 Canlı uyarıda ses", value=ss.get("sound", True),
                          help="iPhone'da sessiz mod kapalı olmalı. Safari otomatik sesi engelleyebilir; yanıp sönen uyarı yine görünür.")
 
-sport = st.radio("Spor", ["⚽ Futbol", "🏀 NBA"], horizontal=True)
+st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · 9 lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
+            "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
+sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA"], default="⚽ Futbol", label_visibility="collapsed") or "⚽ Futbol"
 tab_day, tab_pre, tab_live, tab_help = st.tabs(["⭐ Günün önerileri", "📋 Maç önü", "🔴 Canlı", "ℹ️ Nasıl çalışır"])
 
 
@@ -112,14 +135,35 @@ def green(df, cols=("Bahis", "Seçim")):
     return sty
 
 
-def score_html(home, away, hs, as_, sub=""):
-    return (f"<div class='sb'><div class='tm'><small>🏠 EV SAHİBİ</small><b>{html.escape(str(home))}</b></div>"
-            f"<div class='sc'>{hs} – {as_}</div><div class='tm'><small>DEPLASMAN ✈️</small><b>{html.escape(str(away))}</b></div></div>"
-            + (f"<div class='sub' style='text-align:center'>{sub}</div>" if sub else ""))
+def _logo(u):
+    return (f"<img src='{html.escape(u)}' alt='' onerror=\"this.style.display='none'\">"
+            if u and str(u).startswith("https://") else "")
 
 
-def teams_html(home, away, sub=""):
-    return score_html(home, away, "", "", sub).replace("<div class='sc'> – </div>", "<div class='sc' style='font-size:1.1rem'>vs</div>")
+def score_html(home, away, hs, as_, sub="", hl=None, al=None, mid=None):
+    mid = mid if mid is not None else f"{hs} – {as_}"
+    return (f"<div class='sb'><div class='tm'>{_logo(hl)}<small>🏠 EV SAHİBİ</small><b>{html.escape(str(home))}</b></div>"
+            f"<div class='sc'>{mid}</div><div class='tm r'>{_logo(al)}<small>DEPLASMAN ✈️</small><b>{html.escape(str(away))}</b></div></div>"
+            + (f"<div class='sub' style='text-align:center;margin-bottom:6px'>{sub}</div>" if sub else ""))
+
+
+def teams_html(home, away, sub="", hl=None, al=None):
+    return score_html(home, away, "", "", sub, hl, al, mid="<span style='font-size:1.05rem;opacity:.85'>vs</span>")
+
+
+def kelly(p, o):
+    """Kesirli Kelly: kasa × f × (p·o − 1)/(o − 1), en fazla kasanın %3'ü."""
+    if not p or not o or o <= 1 or p * o <= 1 or not bankroll:
+        return None
+    return min(0.03, kelly_f * (p * o - 1) / (o - 1)) * bankroll
+
+
+def tl(x):
+    return f"{x:,.0f} TL".replace(",", ".") if x else "—"
+
+
+def star_mark(name, stars_):
+    return f"⭐ {name}" if stars_ and stars_ >= 4 else name
 
 
 @st.cache_data
@@ -192,9 +236,9 @@ def show_alerts(key, alerts, minute_now):
 def rec_table(recs, value_col=True):
     rows = []
     for r in recs:
-        rows.append({"Derece": stars(r["Yıldız"]), "Bahis": r["Bahis"], "Olasılık": pct(r["Olasılık"]),
-                     "Adil oran": f"{r['Adil oran']:.2f}" if r.get("Adil oran") else "—", "En iyi oran": f"{r['En iyi oran']:.2f}",
-                     "Site": r["Site"], "Değer": f"{r['Değer'] * 100:+.1f}%"})
+        rows.append({"Derece": stars(r["Yıldız"]), "Bahis": star_mark(r["Bahis"], r["Yıldız"]), "Oran": f"{r['En iyi oran']:.2f}",
+                     "Olasılık": pct(r["Olasılık"]), "Değer": f"{r['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(r["Olasılık"], r["En iyi oran"])),
+                     "Adil oran": f"{r['Adil oran']:.2f}" if r.get("Adil oran") else "—", "Site": r["Site"]})
     return green(pd.DataFrame(rows))
 
 
@@ -237,17 +281,44 @@ def soccer_analysis_raw(ev, mw, key):
                             prev[side] = {str((p.get("athlete") or {}).get("id")) for p in r.get("roster") or [] if p.get("starter")}
                 except DataError:
                     pass
-    res = soccer.analyze(ev, S, stand, books, wx, mw, prev)
+    # ek veri: xG, sakat/cezalı, hakem (her biri ayrı ayrı başarısız olabilir)
+    T, _ = soccer.teams(S, ev)
+    ko_ = espn.local_dt(ev["date"])
+    xg = absn = ref = None
+    past = {"home": [], "away": []}
+    try:
+        for side in ("home", "away"):
+            l5 = [r for r in soccer.last_five(S, T[side]["id"]) if not ko_ or (espn.local_dt(r["date"]) or ko_) < ko_][:4]
+            past[side] = [p for p in espn.pmap(lambda r: espn.soccer_past_summary(r["id"], lg, r.get("lgname")), l5, workers=4) if p]
+    except Exception:
+        pass
+    try:
+        if lg in extra.UNDERSTAT:
+            xg = (extra.xg_profile(lg, T["home"]["name"]), extra.xg_profile(lg, T["away"]["name"]))
+    except Exception:
+        xg = None
+    try:
+        tm = extra.tm_injuries(lg)
+        absn = tuple(extra.absences(lg, T[s_], extra.roster(lg, T[s_]["id"]), tm, (past[s_] or [None])[0]) for s_ in ("home", "away"))
+    except Exception:
+        absn = None
+    try:
+        ref = extra.referee_info(lg, S)
+    except Exception:
+        ref = None
+    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref)
+    res["xg"], res["absn"], res["ref"] = xg, absn, ref
+    espn.record_odds(eid, books)
+    res["steam"] = espn.steam(eid, books)
+    res["margins"] = [(b["bm"], espn.margin(b)) for b in books if espn.margin(b) is not None]
     # takım istatistikleri: son 4'er maçın kutu skorları
     try:
         prof = {}
         ko = res["kickoff"]
         for side in ("home", "away"):
-            l5 = [r for r in soccer.last_five(S, res[side]["id"]) if not ko or (espn.local_dt(r["date"]) or ko) < ko][:4]
-            past = [p for p in espn.pmap(lambda r: espn.soccer_past_summary(r["id"], lg, r.get("lgname")), l5, workers=4) if p]
-            prof[side] = soccer.team_profile(past, res[side]["id"])
+            prof[side] = soccer.team_profile(past[side], res[side]["id"])
         res["tstat_exp"], res["tstat_sel"] = soccer.team_stat_markets(res["lam"], prof["home"], prof["away"],
-                                                                      res["home"]["name"], res["away"]["name"])
+                                                                      res["home"]["name"], res["away"]["name"], (ref or {}).get("k", 1.0))
         res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
     except Exception:
         res["tstat_exp"], res["tstat_sel"], res["tstat_n"] = None, [], (0, 0)
@@ -259,7 +330,8 @@ def soccer_label(e):
     c = e["competitions"][0]
     tm = {x.get("homeAway"): (x.get("team") or {}).get("displayName") for x in c.get("competitors") or []}
     tag = {"pre": "", "in": " · CANLI", "post": " · bitti"}.get(st_.get("state"), "")
-    return f"{espn.local_dt(e['date']):%H:%M} · {SOCCER.get(e['_lg'])} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️{tag}"
+    hot = "🔥 " if espn.steam(e["id"], espn.espn_odds_list(None, e)) else ""
+    return f"{hot}{espn.local_dt(e['date']):%H:%M} · {SOCCER.get(e['_lg'])} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️{tag}"
 
 
 @guard
@@ -297,7 +369,10 @@ def soccer_pre():
 
 def show_soccer(a):
     H, A = a["home"], a["away"]
-    st.markdown(teams_html(H["name"], A["name"]), unsafe_allow_html=True)
+    st.markdown(teams_html(H["name"], A["name"], "", H.get("logo"), A.get("logo")), unsafe_allow_html=True)
+    if a.get("steam"):
+        st.markdown("".join(f"<span class='chip hot'>🔥 {html.escape(x['Pazar'])}: {x['Önce']:.2f} → {x['Şimdi']:.2f} "
+                            f"(−%{x['Düşüş'] * 100:.0f}, {html.escape(x['Süre'])})</span>" for x in a["steam"][:4]), unsafe_allow_html=True)
     st.markdown(f"<div class='sub'>{a['kickoff']:%d.%m %H:%M} · {html.escape(a['note'] or '')} · {html.escape(a['venue'] or '')} · "
                 f"Hakem: {html.escape(a['referee'] or 'açıklanmadı')} · Oran kaynakları: {html.escape(', '.join(a['books']) or 'yok')}</div>",
                 unsafe_allow_html=True)
@@ -318,7 +393,10 @@ def show_soccer(a):
             st.write("Oranlarda belirgin değer yok. Bu maçı pas geçmek de bir karardır.")
         with st.expander("Tüm pazarlar"):
             st.dataframe(df, hide_index=True, width="stretch")
-        st.caption("Değer = olasılık × oran − 1. ★★★★★ yalnız değer ≥%8 ve güven ≥%60 iken verilir. Tek maçta garanti değildir.")
+        st.caption("⭐ = en değerli bahisler (4-5 yıldız). Değer = olasılık × oran − 1. Tutar = kasanıza göre kesirli Kelly "
+                   "(en fazla kasanın %3'ü). Tek maçta garanti değildir.")
+        if a.get("margins"):
+            st.caption("Site marjı (1X2): " + " · ".join(f"{bm} %{m * 100:.1f}" for bm, m in a["margins"]) + " — düşük marj = daha adil oran.")
     else:
         st.write("Bu maç için henüz oran yok. Olasılıklar yalnız modelden geliyor.")
     c = st.columns(2)
@@ -335,6 +413,40 @@ def show_soccer(a):
             st.write("Belirgin hareket yok ya da açılış oranı yayınlanmamış.")
         lm, lk = a["lam_model"], a["lam_market"]
         st.caption(f"Model: {lm[0]:.2f}–{lm[1]:.2f} · Oranlar: " + (f"{lk[0]:.2f}–{lk[1]:.2f}" if lk else "yok"))
+    st.markdown("#### xG · sakat/cezalı · hakem")
+    xg = a.get("xg")
+    if xg and xg[0] and xg[1]:
+        xh, xa = xg
+        kpis([(f"🏠 xG/maç (iç saha)", f"{(xh['xg_home'] or xh['xg']):.2f}"), (f"🏠 xG yediği", f"{(xh['xga_home'] or xh['xga']):.2f}"),
+              (f"🏠 son 6 maç xG", f"{xh['l_xg']:.2f}"), (f"✈️ xG/maç (dış saha)", f"{(xa['xg_away'] or xa['xg']):.2f}"),
+              (f"✈️ xG yediği", f"{(xa['xga_away'] or xa['xga']):.2f}"), (f"✈️ son 6 maç xG", f"{xa['l_xg']:.2f}")])
+    else:
+        st.caption("xG verisi bu lig için yok (Understat yalnız ilk 5 ligi kapsar) ya da alınamadı.")
+    ab = a.get("absn")
+    if ab:
+        cols = st.columns(2)
+        for i, (side, team) in enumerate((("home", H), ("away", A))):
+            with cols[i]:
+                st.markdown(f"**{'🏠' if side == 'home' else '✈️'} {html.escape(team['name'])}**")
+                lst = ab[i]
+                if lst:
+                    st.dataframe(pd.DataFrame([{k: x[k] for k in ("Oyuncu", "Durum", "Neden", "Dönüş", "Mevki", "G+A")} for x in lst]),
+                                 hide_index=True, width="stretch")
+                else:
+                    st.write("Bildirilen eksik yok.")
+    else:
+        st.caption("Sakat/cezalı bilgisi alınamadı.")
+    rf = a.get("ref")
+    if rf and rf.get("n"):
+        st.markdown(f"<span class='chip'>🟨 Hakem {html.escape(rf['name'])}: {rf['n']} maç · ort. {rf['cards']:.1f} kart · {rf['fouls']:.0f} faul "
+                    f"(lig ort. {rf['lg_cards']:.1f} kart) · kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>", unsafe_allow_html=True)
+    elif rf:
+        st.caption(f"Hakem {rf['name']}: bu sezon ligde kayıtlı maçı yok.")
+    else:
+        st.caption("Hakem henüz açıklanmadı (genelde maçtan 1-2 gün önce).")
+    stt = extra.status()
+    if stt:
+        st.caption("Kaynak durumu: " + " · ".join(f"{k}: {v}" for k, v in stt.items()))
     st.markdown("#### Takım istatistik beklentisi")
     ex = a.get("tstat_exp")
     if ex:
@@ -391,7 +503,8 @@ def soccer_live_tab():
         r = soccer.live_analyze(s, h, pre["lam"] if pre else None, espn.espn_odds_list(S))
         hn, an = s["teams"]["home"]["name"], s["teams"]["away"]["name"]
         st.markdown(score_html(hn, an, r["score"][0], r["score"][1],
-                               f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}"), unsafe_allow_html=True)
+                               f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}",
+                               s["teams"]["home"].get("logo"), s["teams"]["away"].get("logo")), unsafe_allow_html=True)
         kpis([("15 dk içinde gol", pct(r["p15"])), ("Kalan sürede gol", pct(r["prest"])), ("2+ gol daha", pct(r["p2"])),
               (f"Sonraki gol · 🏠 {hn}", pct(r["pnext"])), ("10 dk'da korner", pct(r["pc10"])), ("Korner (maç sonu)", f"{r['exp_c']:.1f}"),
               ("Kart (maç sonu)", f"{r['exp_k']:.1f}"), ("Beklenen skor", f"{r['exp_final'][0]:.1f} – {r['exp_final'][1]:.1f}")])
@@ -434,14 +547,17 @@ def c_nba_analysis(ev, mw, key, nonce):
     g = nba.analyze_game(ev, S, espn.nba_standings(), books, profiles, mw)
     lines = espn.oddsapi_nba_props(key, T["home"]["name"], T["away"]["name"], ko) if key else {}
     props = nba.player_props(g, profiles, lines)
-    return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines)}
+    espn.record_odds(ev["id"], books)
+    return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines), "steam": espn.steam(ev["id"], books),
+            "margins": [(b["bm"], espn.margin(b)) for b in books if espn.margin(b) is not None]}
 
 
 def nba_label(e):
     c = e["competitions"][0]
     tm = {x.get("homeAway"): (x.get("team") or {}).get("abbreviation") for x in c.get("competitors") or []}
     state = ((e.get("status") or {}).get("type") or {}).get("state")
-    return f"{espn.local_dt(e['date']):%d.%m %H:%M} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️" + {"in": " · CANLI", "post": " · bitti"}.get(state, "")
+    hot = "🔥 " if espn.steam(e["id"], espn.espn_odds_list(None, e)) else ""
+    return f"{hot}{espn.local_dt(e['date']):%d.%m %H:%M} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️" + {"in": " · CANLI", "post": " · bitti"}.get(state, "")
 
 
 @guard
@@ -467,7 +583,10 @@ def show_nba(d):
     g = d["g"]
     H, A = g["home"], g["away"]
     st.markdown(teams_html(f"{H['name']} ({H.get('record') or ''})", f"{A['name']} ({A.get('record') or ''})",
-                           f"{g['kickoff']:%d.%m %H:%M} (TR saati)"), unsafe_allow_html=True)
+                           f"{g['kickoff']:%d.%m %H:%M} (TR saati)", H.get("logo"), A.get("logo")), unsafe_allow_html=True)
+    if d.get("steam"):
+        st.markdown("".join(f"<span class='chip hot'>🔥 {html.escape(x['Pazar'])}: {x['Önce']:.2f} → {x['Şimdi']:.2f} "
+                            f"(−%{x['Düşüş'] * 100:.0f}, {html.escape(x['Süre'])})</span>" for x in d["steam"][:4]), unsafe_allow_html=True)
     kpis([("Beklenen skor (Ev – Dep)", f"{g['exp'][0]:.0f} – {g['exp'][1]:.0f}"), (f"🏠 {H['abbr']} kazanır", pct(g["p_home"])),
           (f"✈️ {A['abbr']} kazanır", pct(1 - g["p_home"])), ("Handikap", f"{H['abbr']} {g['spread']:+g}" if g["spread"] is not None else "—"),
           ("Toplam çizgi", f"{g['total']:g}" if g["total"] else "—"), ("Beklenen toplam", f"{g['mu_t']:.0f}")])
@@ -492,7 +611,7 @@ def show_nba(d):
     if rows:
         st.dataframe(pd.DataFrame([{
             "Derece": stars(r["Yıldız"]), "Oyuncu": r["Oyuncu"], "Takım": r["Takım"], "İst.": r["İstatistik"],
-            "Seçim": f"{r['Seçim']} {r['Çizgi']:g}", "Tahmin": f"{r['Tahmin']:.1f}", "Olasılık": pct(r["Olasılık"]),
+            "Seçim": star_mark(f"{r['Seçim']} {r['Çizgi']:g}", r["Yıldız"]), "Tahmin": f"{r['Tahmin']:.1f}", "Olasılık": pct(r["Olasılık"]),
             "Son 10": r["Son 10"], "Oran": f"{r['Oran']:.2f}" + ("" if r["Gerçek çizgi"] else "*"),
             "Değer": f"{r['Değer'] * 100:+.0f}%" if r["Değer"] is not None else "—",
             "Sezon/L5": f"{r['Sezon']:.1f} / {r['L5']:.1f}", "Not": r["Not"]} for r in rows]).pipe(green), hide_index=True, width="stretch")
@@ -536,13 +655,7 @@ def nba_live_tab():
         pre = c_nba_analysis(ev, market_w, odds_key, 0)
     except Exception:
         pre = None
-    props = (pre or {}).get("props") or []
-    opts = [(r["pid"], r["İstatistik"]) for r in props]
-    default = [(r["pid"], r["İstatistik"]) for r in props if r["Yıldız"] >= 3][:6]
-    lab = {(r["pid"], r["İstatistik"]): f"{r['Oyuncu']} · {r['İstatistik']} {r['Seçim']} {r['Çizgi']:g}" for r in props}
-    chosen = st.multiselect("Takip edilen oyuncu çizgileri", opts, default=default, format_func=lab.get)
     track = st.toggle("Takibi başlat", value=True, key="nt")
-    tracked = [r for r in props if (r["pid"], r["İstatistik"]) in chosen]
 
     @st.fragment(run_every=interval if track else None)
     def panel():
@@ -550,10 +663,11 @@ def nba_live_tab():
         s = nba.live_state(S)
         h = ss.hist.setdefault(f"n{eid}", [])
         nba.update_history(h, s)
-        r = nba.live_analyze(s, h, (pre or {}).get("g"), tracked)
+        r = nba.live_analyze(s, h, (pre or {}).get("g"), None)
         T = s["teams"]
         st.markdown(score_html(T["home"].get("name"), T["away"].get("name"), f"{s['score'][0]:.0f}", f"{s['score'][1]:.0f}",
-                               f"{s['period']}. çeyrek · {html.escape(str(s['clock']))} · güncellendi {datetime.now(TZ):%H:%M:%S}"),
+                               f"{s['period']}. çeyrek · {html.escape(str(s['clock']))} · güncellendi {datetime.now(TZ):%H:%M:%S}",
+                               T["home"].get("logo"), T["away"].get("logo")),
                     unsafe_allow_html=True)
         kpis([("Tahmini toplam", f"{r['proj_t']:.0f}"), ("Çizgi", f"{r['line']:g}" if r["line"] else "—"),
               ("Üst olasılığı", pct(r["p_over"]) if r["p_over"] is not None else "—"), ("48 dk tempo", f"{r['pace48']:.0f}" if r["pace48"] else "—"),
@@ -572,7 +686,7 @@ def nba_live_tab():
 @st.cache_data(ttl=600, show_spinner=False)
 def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
     now = datetime.now(TZ)
-    pool, n, errs = [], 0, 0
+    pool, n, errs, hot = [], 0, 0, []
 
     def ok(e):
         state = ((e.get("status") or {}).get("type") or {}).get("state")
@@ -589,7 +703,11 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             errs += 1
             continue
         n += 1
-        m = {"id": e["id"], "lg": e["_lg"], "label": f"{a['home']['name']} – {a['away']['name']}", "time": f"{a['kickoff']:%H:%M}"}
+        lbl = f"{a['home']['name']} – {a['away']['name']}"
+        if a.get("steam"):
+            hot.append({"Maç": f"⚽ {a['kickoff']:%H:%M} {lbl}", "Hareket": a["steam"]})
+            lbl = "🔥 " + lbl
+        m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}"}
         extra = coupons.special_markets(a["lam"], soccer.score_matrix(*a["lam"]))
         pool += coupons.candidates(m, a["recs"], extra, a["confidence"], "⚽", a.get("tstat_sel"))
     if with_nba:
@@ -603,17 +721,24 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
                     g = d["g"]
                 else:
                     S = espn.nba_summary(e["id"], ttl=300)
-                    g = nba.analyze_game(e, S, stand, espn.espn_odds_list(S, e), {"home": [], "away": []}, mw)
+                    bks = espn.espn_odds_list(S, e)
+                    g = nba.analyze_game(e, S, stand, bks, {"home": [], "away": []}, mw)
+                    espn.record_odds(e["id"], bks)
                     d = None
+                stm = d["steam"] if d else espn.steam(e["id"], bks)
             except Exception:
                 errs += 1
                 continue
             n += 1
-            m = {"id": e["id"], "lg": "nba", "label": f"{g['home']['abbr']} – {g['away']['abbr']}", "time": f"{g['kickoff']:%H:%M}"}
+            lbl = f"{g['home']['abbr']} – {g['away']['abbr']}"
+            if stm:
+                hot.append({"Maç": f"🏀 {g['kickoff']:%H:%M} {lbl}", "Hareket": stm})
+                lbl = "🔥 " + lbl
+            m = {"id": e["id"], "lg": "nba", "label": lbl, "time": f"{g['kickoff']:%H:%M}"}
             pool += coupons.candidates(m, g["recs"], None, 0.6, "🏀")
             if d:
                 pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2])
-    return pool, n, errs
+    return pool, n, errs, hot
 
 
 def build_bundle(pool):
@@ -630,7 +755,7 @@ SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
 def sel_table(sel, result=False):
     rows = []
     for c in sel:
-        r = {"Bahis": c["Bahis"], "Oran": f"{c['Oran']:.2f}" + ("" if c["Gerçek"] else " ≈"), "Olasılık": pct(c["p"]),
+        r = {"Bahis": star_mark(c["Bahis"], c.get("Yıldız")), "Oran": f"{c['Oran']:.2f}" + ("" if c["Gerçek"] else " ≈"), "Olasılık": pct(c["p"]),
              "Maç": f"{c['Spor']} {c['Saat']} {c['Maç']}", "Adil oran": f"{1 / c['p']:.2f}", "Site": c["Site"] or ""}
         if result:
             r = {"Sonuç": c["Sonuç"], **r}
@@ -646,8 +771,10 @@ def combo_box(name, desc, k, unit, graded=None):
             badge = {True: " ✅ TUTTU", False: " ❌ YATTI", None: " ⏳ bekliyor", "iade": " ↩️ iade"}[status]
         st.markdown(f"**{name}**{badge}" + (f" — {desc}" if desc else ""))
         st.dataframe(sel_table(graded[0] if graded else k["secimler"], graded is not None), hide_index=True, width="stretch")
+        kel = kelly(k["p"], k["oran"]) if k["gercek"] else None
         kpis([("Toplam oran", f"{k['oran']:.2f}"), ("Tutma ihtimali", pct(k["p"])),
-              ("Beklenen değer", f"{k['ev'] * 100:+.0f}%" if k["gercek"] else "orana bağlı"), (f"{unit:.0f} TL → kazanç", f"{unit * k['oran']:.0f} TL")])
+              ("Beklenen değer", f"{k['ev'] * 100:+.0f}%" if k["gercek"] else "orana bağlı"), (f"{unit:.0f} TL → kazanç", f"{unit * k['oran']:.0f} TL")]
+             + ([("Kelly tutarı", tl(kel / 2))] if kel else []))
 
 
 def system_box(mode, sc, unit, graded=None):
@@ -684,8 +811,9 @@ def show_bundle(b, unit, results_map=None):
     if b["top"]:
         rows = []
         for x in b["top"]:
-            r = {"Derece": stars(x["Yıldız"]), "Bahis": x["Bahis"], "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
-                 "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}", "Değer": f"{x['Değer'] * 100:+.1f}%", "Site": x["Site"]}
+            r = {"Derece": stars(x["Yıldız"]), "Bahis": star_mark(x["Bahis"], x["Yıldız"]), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
+                 "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}", "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])),
+                 "Site": x["Site"]}
             if R is not None:
                 r = {"Sonuç": results.ICON[results.settle(x, R.get(x["mid"]))], **r}
             rows.append(r)
@@ -734,7 +862,8 @@ def all_selections(b):
 @guard
 def day_tab():
     today = datetime.now(TZ).date()
-    view = st.radio("Görünüm", ["Bugünün kuponları", "Geçmiş kuponların sonuçları ✅❌"], horizontal=True, label_visibility="collapsed")
+    view = st.segmented_control("Görünüm", ["Bugünün kuponları", "Geçmiş sonuçlar ✅❌"], default="Bugünün kuponları",
+                                label_visibility="collapsed") or "Bugünün kuponları"
     c = st.columns(3)
     with_nba = c[0].toggle("NBA dahil", value=True)
     with_props = c[1].toggle("NBA oyuncu kuponları", value=True, help="Her maç için oyuncu kayıtları çekilir; ilk seferde yavaşlatır.")
@@ -742,7 +871,7 @@ def day_tab():
     if view.startswith("Bugün"):
         day = st.date_input("Gün", today, min_value=today, max_value=today + timedelta(days=7), format="DD.MM.YYYY", key="dd")
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
-            pool, n, errs = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props)
+            pool, n, errs, hot = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props)
         st.caption(f"{n} maç analiz edildi" + (f", {errs} maç verisi alınamadı" if errs else "") + ". 10 dk önbellekte tutulur.")
         if not pool:
             st.info("Bu gün için başlamamış maç ya da oran bulunamadı.")
@@ -751,6 +880,15 @@ def day_tab():
         if results.save_snapshot(day, b):
             st.caption("Bu günün ilk kupon önerileri sonuç takibi için kaydedildi.")
         show_bundle(b, unit)
+        st.markdown("#### 🔥 Son saatlerde oranı düşen maçlar")
+        if hot:
+            st.dataframe(pd.DataFrame([{"Maç": h["Maç"], "Pazar": x["Pazar"], "Önce": f"{x['Önce']:.2f}", "Şimdi": f"{x['Şimdi']:.2f}",
+                                        "Düşüş": f"−%{x['Düşüş'] * 100:.0f}", "Ne zaman": x["Süre"]} for h in hot for x in h["Hareket"][:2]]),
+                         hide_index=True, width="stretch")
+            st.caption("Oranın hızla düşmesi o tarafa büyük para girdiğini gösterir (\"steam\"). Uygulama açık kaldıkça kendi oran "
+                       "geçmişini biriktirir; yoksa sitenin açılış oranıyla karşılaştırır.")
+        else:
+            st.write("Belirgin oran düşüşü yok.")
         st.caption("Olasılıklar maçlar bağımsız varsayılarak çarpılır. Yüksek oranlı kuponlar çoğu zaman kaybeder. "
                    "Kaybetmeyi göze alabileceğiniz tutarla oynayın.")
         return
@@ -763,13 +901,19 @@ def day_tab():
         st.info("O günün kayıtlı önerisi yok (ücretsiz sunucu uyuyunca kayıtlar silinir). Kuponlar o günün maç öncesi verisiyle "
                 "yeniden hesaplanıyor; gerçek öneriyle küçük farklar olabilir.")
         with st.spinner("O günün maçları yeniden hesaplanıyor…"):
-            pool, n, errs = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props, True)
+            pool, n, errs, _ = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props, True)
         if not pool:
             st.write("O gün için maç bulunamadı.")
             return
         b = build_bundle(pool)
     with st.spinner("Sonuçlar çekiliyor…"):
         R = results.fetch_results(all_selections(b))
+    roi = results.roi(b, R, unit)
+    kpis([("Yatırılan", tl(roi["stake"])), ("Dönen", tl(roi["ret"])), ("Kâr / zarar", f"{roi['ret'] - roi['stake']:+,.0f} TL".replace(",", ".")),
+          ("ROI", f"{(roi['ret'] / roi['stake'] - 1) * 100:+.0f}%" if roi["stake"] else "—"),
+          ("Ortalama CLV", f"{roi['clv'] * 100:+.1f}%" if roi["clv"] is not None else "—")])
+    st.caption("ROI: sonuçlanan kombine, istatistik, oyuncu ve sistem kuponları birim bahisle oynanmış sayılır. CLV (kapanış oranı farkı): "
+               "önerdiğimiz oran / maç başlarkenki oran − 1. Uzun vadede pozitif CLV, doğru tarafta olduğunuzun en güvenilir işaretidir.")
     # özet
     done = [results.grade_combo(k, R)[1] for _, _, k in b["kombine"] + b["props"]] + [results.grade_combo(k, R)[1] for _, k in b["stat"]]
     kpis([("Kombine/istatistik/oyuncu kuponu", f"{len(done)}"), ("✅ Tutan", f"{sum(1 for x in done if x is True)}"),
@@ -801,8 +945,11 @@ bet365 canlı oranında değer.
 
 **NBA:** Takım sayı ortalamaları + sakatlıklar + arka arkaya maç, piyasa handikabı/toplamıyla harmanlanır.
 Oyuncu çizgileri: son 10/5 maç ve sezon ortalaması; maç temposu, eksik takım arkadaşının bıraktığı pay,
-fark açılma riski, iç/dış saha farkı. Canlıda: tempo (üst/alt), seriler, fark açılınca yıldızların dinlenmesi,
-faul sorunu ve takip ettiğiniz oyuncuların çizgiye gidişi.
+fark açılma riski, iç/dış saha farkı. Canlıda (yalnız takım bazlı): tempo (üst/alt), seriler, maçın kopması.
+
+**İşaretler:** ⭐ en değerli bahisler (4-5 yıldız) · 🔥 son saatlerde oranı belirgin düşen maç (büyük para girişi) ·
+≈ tahmini oran. **Tutar:** kasanıza göre kesirli Kelly (kenar çubuğu), en fazla kasanın %3'ü.
+**CLV:** önerilen oranın kapanış oranına göre farkı; uzun vadede pozitif CLV en güvenilir başarı ölçüsüdür.
 
 **Günün önerileri:** Günün başlamamış tüm maçları taranır. En değerli seçimler, 3 kombine kupon (Güvenli, Dengeli,
 Değer avcısı) ve 10 maçlık sistem kuponları (karma, yarı pazarları, sürpriz) önerilir. İki yarıda 1.5 üst, iki takım da
