@@ -71,7 +71,8 @@ def teams(summary, ev=None):
         sc = c.get("score")
         if isinstance(sc, dict):
             sc = sc.get("displayValue")
-        out[c.get("homeAway")] = {"id": str(t.get("id")), "name": t.get("displayName") or t.get("name"), "score": sc}
+        logo = t.get("logo") or ((t.get("logos") or [{}])[0].get("href"))
+        out[c.get("homeAway")] = {"id": str(t.get("id")), "name": t.get("displayName") or t.get("name"), "score": sc, "logo": logo}
     return out, comp
 
 
@@ -220,7 +221,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -261,6 +262,47 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             f"→ taban {lh:.2f} – {la:.2f}" + (" (tarafsız saha)" if neutral else ""))
     else:
         add("Sezon verisi", "Maç", "Puan tablosu bulunamadı, lig ortalaması kullanıldı", -1)
+
+    # 1b) xG (Understat) ----------------------------------------------------
+    xh, xa = (xg or (None, None))
+    if xh and xa:
+        hx = xh["xg_home"] or xh["xg"]
+        ha = xh["xga_home"] or xh["xga"]
+        ax = xa["xg_away"] or xa["xg"]
+        aa = xa["xga_away"] or xa["xga"]
+        lx_h = math.sqrt(max(hx, 0.2) * max(aa, 0.2))
+        lx_a = math.sqrt(max(ax, 0.2) * max(ha, 0.2))
+        fh = max(0.88, min(1.12, (xh["l_xg"] / max(0.3, xh["xg"])) ** 0.35))
+        fa = max(0.88, min(1.12, (xa["l_xg"] / max(0.3, xa["xg"])) ** 0.35))
+        w = min(xh["gp"], xa["gp"]) / (min(xh["gp"], xa["gp"]) + 5) * 0.6
+        lh = (1 - w) * lh + w * lx_h * fh
+        la = (1 - w) * la + w * lx_a * fa
+        add("xG (Understat)", "Maç", f"{H['name']} {hx:.2f} xG üretiyor / {ha:.2f} veriyor (iç saha) · {A['name']} {ax:.2f} / {aa:.2f} (dış) "
+            f"→ xG beklentisi {lx_h * fh:.2f} – {lx_a * fa:.2f}, ağırlık %{w * 100:.0f}", 0)
+        for side, x, f in (("Ev", xh, fh), ("Dep", xa, fa)):
+            if abs(f - 1) >= 0.03:
+                add("Son 6 maç xG formu", side, f"{x['l_xg']:.2f} xG/maç (sezon {x['xg']:.2f}) → {(f - 1) * 100:+.0f}%", 1 if f > 1 else -1)
+
+    # 1c) sakat / cezalı ----------------------------------------------------
+    if absn:
+        import extra
+        for side, lst in (("home", absn[0]), ("away", absn[1])):
+            if not lst:
+                continue
+            att, opp = extra.absence_factor(lst)
+            miss = [a for a in lst if not a.get("uyari")]
+            if side == "home":
+                lh, la = lh * att, la * opp
+            else:
+                la, lh = la * att, lh * opp
+            if miss:
+                key = sorted(miss, key=lambda a: -a["share"])[:4]
+                add("Sakat / cezalı", "Ev" if side == "home" else "Dep",
+                    ", ".join(f"{a['Oyuncu']} ({a['G+A']})" for a in key) + (f" +{len(miss) - 4}" if len(miss) > 4 else "") +
+                    f" → hücum {(att - 1) * 100:+.0f}%" + (f", rakip {(opp - 1) * 100:+.0f}%" if opp > 1 else ""), -1 if att < 0.99 else 0)
+    if ref and ref.get("n"):
+        add("Hakem", "Maç", f"{ref['name']}: {ref['n']} maçta ort. {ref['cards']:.1f} kart (lig {ref['lg_cards']:.1f}) → kart {(ref['k'] - 1) * 100:+.0f}%",
+            1 if ref["k"] > 1.03 else (-1 if ref["k"] < 0.97 else 0))
 
     # 2) son 5 maç formu ------------------------------------------------
     form = {}
@@ -632,7 +674,7 @@ def nb_over(mean, line, phi):
     return max(0.0, 1 - cdf)
 
 
-def team_stat_markets(lam, ph, pa, hname, aname):
+def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
     """→ (beklentiler, seçimler). Seçim: {'Bahis','p','kod'}."""
     if not ph or not pa:
         return None, []
@@ -644,6 +686,8 @@ def team_stat_markets(lam, ph, pa, hname, aname):
             kh = max(0.85, min(1.15, (lam[0] / max(0.4, ph["gf"])) ** 0.4)) * 1.04
             ka = max(0.85, min(1.15, (lam[1] / max(0.4, pa["gf"])) ** 0.4)) * 0.96
             eh, ea = eh * kh, ea * ka
+        if k == "cards":
+            eh, ea = eh * card_k, ea * card_k
         exp["home"][k], exp["away"][k] = eh, ea
     exp["home"]["saves"] = max(0.3, exp["away"]["on"] - 0.9 * lam[1])
     exp["away"]["saves"] = max(0.3, exp["home"]["on"] - 0.9 * lam[0])
