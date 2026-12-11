@@ -20,6 +20,7 @@ import nba
 import soccer
 import coupons
 import results
+import ledger
 import extra
 from espn import SOCCER, TZ, DataError
 
@@ -111,7 +112,7 @@ with st.sidebar:
 st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · 9 lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
             "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
 sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA"], default="⚽ Futbol", label_visibility="collapsed") or "⚽ Futbol"
-tab_day, tab_pre, tab_live, tab_help = st.tabs(["⭐ Günün önerileri", "📋 Maç önü", "🔴 Canlı", "ℹ️ Nasıl çalışır"])
+tab_day, tab_pre, tab_live, tab_book, tab_help = st.tabs(["⭐ Günün önerileri", "📋 Maç önü", "🔴 Canlı", "📒 Defterim", "ℹ️ Nasıl çalışır"])
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -160,6 +161,49 @@ def kelly(p, o):
 
 def tl(x):
     return f"{x:,.0f} TL".replace(",", ".") if x else "—"
+
+
+def book():
+    if "ledger" not in ss:
+        ss.ledger = ledger.Ledger(secret("GITHUB_TOKEN"))
+        ss.bets = ss.ledger.load()
+    return ss.ledger
+
+
+def save_bets():
+    book().save(ss.bets)
+
+
+def add_bet_ui(key, picks, title="➕ Oynadığım bahsi deftere ekle"):
+    """Önerilerden seçip oynadığınız oran ve tutarla deftere kaydeder."""
+    picks = [p for p in picks if p.get("kod")]
+    if not picks:
+        return
+    book()
+    with st.expander(title):
+        i = st.selectbox("Bahis", range(len(picks)), key=f"bp{key}",
+                         format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}")
+        p = picks[i]
+        c = st.columns(2)
+        odd = c[0].number_input("Oynadığınız oran", min_value=1.01, value=float(round(p["Oran"], 2)), step=0.05, key=f"bo{key}{i}",
+                                help="Sitenizdeki oranı yazın; kâr/zarar buna göre hesaplanır.")
+        kel = kelly(p.get("p"), odd)
+        stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=float(round(kel or 10.0)), step=5.0, key=f"bs{key}{i}")
+        if st.button("Deftere ekle", key=f"bb{key}", type="primary"):
+            ss.bets.append(ledger.new_bet([p], odd, stake))
+            save_bets()
+            st.toast("Deftere eklendi. Maç bitince sonuç kendiliğinden işlenir.", icon="📒")
+
+
+def add_combo_ui(key, legs, odds):
+    book()
+    c = st.columns([1, 1, 1])
+    odd = c[0].number_input("Oran", min_value=1.01, value=float(round(odds, 2)), step=0.1, key=f"co{key}")
+    stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=10.0, step=5.0, key=f"cs{key}")
+    if c[2].button("Bu kuponu oynadım", key=f"cb{key}"):
+        ss.bets.append(ledger.new_bet(legs, odd, stake))
+        save_bets()
+        st.toast("Kupon deftere eklendi.", icon="📒")
 
 
 def star_mark(name, stars_):
@@ -316,6 +360,7 @@ def soccer_analysis_raw(ev, mw, key):
             dc = h1s = None
     res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc)
     res["h1_share"] = h1s
+    res["eid"], res["lg"] = eid, lg
     res["xg"], res["absn"], res["ref"] = xg, absn, ref
     espn.record_odds(eid, books)
     res["steam"] = espn.steam(eid, books)
@@ -347,11 +392,13 @@ def soccer_label(e):
 @guard
 def soccer_pre():
     today = datetime.now(TZ).date()
-    day = st.date_input("Tarih", today, min_value=today - timedelta(days=1), max_value=today + timedelta(days=10), format="DD.MM.YYYY")
+    day = st.date_input("Tarih", today, min_value=today, max_value=today + timedelta(days=10), format="DD.MM.YYYY")
     with st.spinner("Fikstür yükleniyor…"):
-        evs = c_soccer_events(tuple(leagues), day)
+        now = datetime.now(TZ)
+        evs = [e for e in c_soccer_events(tuple(leagues), day)
+               if ((e.get("status") or {}).get("type") or {}).get("state") == "pre" and espn.local_dt(e["date"]) > now]
     if not evs:
-        st.info("Bu tarihte seçili liglerde maç yok.")
+        st.info("Bu tarihte seçili liglerde başlamamış maç yok. Başlamış maçlar için 🔴 Canlı sekmesine bakın.")
         return
     ids = [e["id"] for e in evs]
     eid = st.selectbox("Maç", ids, format_func=lambda i: soccer_label(next(e for e in evs if e["id"] == i)))
@@ -391,8 +438,24 @@ def show_soccer(a):
     else:
         st.info("Ön analiz. Kadrolar genelde maçtan ~60 dk önce açıklanır; otomatik güncellenir.")
     p = a["probs"]
-    kpis([("Gol beklentisi (Ev – Dep)", f"{a['lam'][0]:.2f} – {a['lam'][1]:.2f}"), (f"1 · 🏠 {H['name']}", pct(p["1"])), ("X", pct(p["X"])),
-          (f"2 · ✈️ {A['name']}", pct(p["2"])), ("2.5 Üst", pct(p["Ü2.5"])), ("KG Var", pct(p["KG Var"])), ("Güven", pct(a["confidence"]))])
+
+    def od(k):
+        o = a["odds"].get(k)
+        return f" · oran {o['best']:.2f}" if o else ""
+    st.markdown("#### Maç sonucu olasılıkları")
+    kpis([(f"1 · 🏠 {H['name']} kazanır{od('1')}", pct(p["1"])), (f"X · Beraberlik{od('X')}", pct(p["X"])),
+          (f"2 · ✈️ {A['name']} kazanır{od('2')}", pct(p["2"]))])
+    st.markdown("#### Gol beklentisi")
+    kpis([(f"🏠 {H['name']} gol beklentisi", f"{a['lam'][0]:.2f}"), (f"✈️ {A['name']} gol beklentisi", f"{a['lam'][1]:.2f}"),
+          (f"Toplam 2.5 gol ÜST{od('Ü2.5')}", pct(p["Ü2.5"])), ("Karşılıklı gol VAR", pct(p["KG Var"]))])
+    lvl = "Yüksek" if a["confidence"] >= 0.7 else ("Orta" if a["confidence"] >= 0.5 else "Düşük")
+    with st.container(border=True):
+        st.markdown(f"**Analiz güveni: {pct(a['confidence'])} ({lvl})**")
+        st.caption("Bu, bir bahsin tutma ihtimali değildir; yukarıdaki olasılıkların ne kadar sağlam veriye dayandığını gösterir. "
+                   "Düşükse olasılıklara daha temkinli yaklaşın.")
+        if a.get("conf_parts"):
+            st.markdown(" ".join(f"<span class='chip'>{html.escape(n)} {'+' if v >= 0 else '−'}%{abs(v) * 100:.0f}</span>"
+                                 for n, v in a["conf_parts"]), unsafe_allow_html=True)
     st.markdown("#### Önerilen bahisler")
     if a["recs"]:
         df = rec_table(a["recs"])
@@ -403,8 +466,10 @@ def show_soccer(a):
             st.write("Oranlarda belirgin değer yok. Bu maçı pas geçmek de bir karardır.")
         with st.expander("Tüm pazarlar"):
             st.dataframe(df, hide_index=True, width="stretch")
-        st.caption("⭐ = en değerli bahisler (4-5 yıldız). Değer = olasılık × oran − 1. Tutar = kasanıza göre kesirli Kelly "
-                   "(en fazla kasanın %3'ü). Tek maçta garanti değildir.")
+        st.caption("⭐ = en değerli bahisler (4-5 yıldız). Olasılık = o bahsin tutma ihtimali. Değer = olasılık × oran − 1. "
+                   "Tutar = kasanıza göre kesirli Kelly (en fazla kasanın %3'ü). Tek maçta garanti değildir.")
+        m_ = {"id": a["eid"], "lg": a["lg"], "label": f"{H['name']} – {A['name']}", "time": f"{a['kickoff']:%H:%M}"}
+        add_bet_ui(f"s{a['eid']}", coupons.candidates(m_, a["recs"], None, a["confidence"], "⚽", a.get("tstat_sel")))
         if a.get("margins"):
             st.caption("Site marjı (1X2): " + " · ".join(f"{bm} %{m * 100:.1f}" for bm, m in a["margins"]) + " — düşük marj = daha adil oran.")
     else:
@@ -559,6 +624,7 @@ def c_nba_analysis(ev, mw, key, nonce):
     props = nba.player_props(g, profiles, lines)
     espn.record_odds(ev["id"], books)
     return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines), "steam": espn.steam(ev["id"], books),
+            "eid": ev["id"],
             "margins": [(b["bm"], espn.margin(b)) for b in books if espn.margin(b) is not None]}
 
 
@@ -573,10 +639,12 @@ def nba_label(e):
 @guard
 def nba_pre():
     today = datetime.now(TZ).date()
-    day = st.date_input("Tarih (TR saati)", today, min_value=today - timedelta(days=1), max_value=today + timedelta(days=7),
+    day = st.date_input("Tarih (TR saati)", today, min_value=today, max_value=today + timedelta(days=7),
                         format="DD.MM.YYYY", key="nd")
     with st.spinner("Maçlar yükleniyor…"):
-        evs = c_nba_events(day)
+        now = datetime.now(TZ)
+        evs = [e for e in c_nba_events(day)
+               if ((e.get("status") or {}).get("type") or {}).get("state") == "pre" and espn.local_dt(e["date"]) > now]
     if not evs:
         st.info("Bu tarihte (TR saatiyle) NBA maçı yok. NBA maçları genelde gece 02:00–06:00 arası oynanır; bir sonraki günü deneyin.")
         return
@@ -630,6 +698,8 @@ def show_nba(d):
     else:
         st.write("Bu filtreye uyan seçim yok.")
 
+    m_ = {"id": d.get("eid"), "lg": "nba", "label": f"{H['abbr']} – {A['abbr']}", "time": f"{g['kickoff']:%H:%M}"}
+    add_bet_ui(f"n{d.get('eid')}", coupons.candidates(m_, g["recs"], None, 0.6, "🏀") + coupons.prop_candidates(m_, props))
     st.markdown("#### Kendi çizgini hesapla")
     names = sorted({(r["Oyuncu"], r["İstatistik"]) for r in props})
     if names:
@@ -785,6 +855,8 @@ def combo_box(name, desc, k, unit, graded=None):
         kpis([("Toplam oran", f"{k['oran']:.2f}"), ("Tutma ihtimali", pct(k["p"])),
               ("Beklenen değer", f"{k['ev'] * 100:+.0f}%" if k["gercek"] else "orana bağlı"), (f"{unit:.0f} TL → kazanç", f"{unit * k['oran']:.0f} TL")]
              + ([("Kelly tutarı", tl(kel / 2))] if kel else []))
+        if graded is None:
+            add_combo_ui(f"{name}{len(k['secimler'])}{k['oran']:.2f}", k["secimler"], k["oran"])
 
 
 def system_box(mode, sc, unit, graded=None):
@@ -828,6 +900,8 @@ def show_bundle(b, unit, results_map=None):
                 r = {"Sonuç": results.ICON[results.settle(x, R.get(x["mid"]))], **r}
             rows.append(r)
         st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
+        if R is None:
+            add_bet_ui("day", b["top"])
         st.caption("Yalnız gerçek oranlı ve değeri en az %5 olan seçimler. Profesyoneller ağırlıklı olarak tekli oynar; "
                    "tutar kasanıza göre kesirli Kelly'dir. Değer, oynadığınız sitenin oranına göre değişir: sitedeki oran "
                    "buradakinden düşükse değer azalır.")
@@ -935,6 +1009,88 @@ def day_tab():
     show_bundle(b, unit, R)
 
 
+
+# ================================================================ BAHİS DEFTERİ
+@guard
+def book_tab():
+    L = book()
+    bets = ss.bets
+    if L.mode == "gist" and not L.error:
+        st.caption("📒 Defter GitHub hesabınızda gizli olarak saklanıyor; her cihazdan aynı kayıtlar görünür.")
+    else:
+        st.warning((L.error + " " if L.error else "") + "Kayıtlar geçici: ücretsiz sunucu uyuyunca silinebilir. Kalıcı olması için "
+                   "Secrets'a GITHUB_TOKEN ekleyin (Nasıl çalışır sekmesinde anlatılıyor) ya da düzenli olarak CSV indirin.")
+    c = st.columns(2)
+    if c[0].button("Sonuçları güncelle", width="stretch") or not ss.get("settled_once"):
+        ss.settled_once = True
+        with st.spinner("Maç sonuçları kontrol ediliyor…"):
+            if ledger.settle_all(bets):
+                save_bets()
+    if not bets:
+        st.info("Defter boş. Maç önü ya da Günün önerileri sekmelerinde \"➕ Oynadığım bahsi deftere ekle\" ile bahislerinizi kaydedin; "
+                "maç bitince sonuç kendiliğinden işlenir.")
+    s = ledger.summary(bets)
+    kpis([("Toplam bahis", f"{s['n']}"), ("✅ Kazanan / ❌ Kaybeden", f"{s['won']} / {s['lost']}"), ("⏳ Bekleyen", f"{s['open']} · {tl(s['open_stake'])}"),
+          ("Yatırılan", tl(s["stake"])), ("Dönen", tl(s["back"])), ("Net kâr / zarar", f"{s['net']:+,.0f} TL".replace(",", ".")),
+          ("ROI", f"{s['roi'] * 100:+.1f}%" if s["roi"] is not None else "—"),
+          ("Beklenen kâr (model)", f"{s['exp']:+,.0f} TL".replace(",", ".")),
+          ("Ortalama CLV", f"{s['clv'] * 100:+.1f}%" if s["clv"] is not None else "—")])
+    st.caption("Beklenen kâr: modelin olasılıklarına göre bu bahislerden ortalama beklenen kazanç. Gerçek kâr bunun etrafında "
+               "dalgalanır; ikisi uzun vadede birbirine yaklaşmıyorsa model ya da oran seçimi gözden geçirilmeli.")
+    done = sorted([b for b in bets if b.get("durum") is not None], key=lambda b: b["t"])
+    if len(done) >= 2:
+        cum, rows = 0.0, []
+        for b in done:
+            cum += ledger.ret(b) - b["tutar"]
+            rows.append({"Bahis": len(rows) + 1, "Kümülatif kâr (TL)": round(cum, 2)})
+        st.markdown("#### Kâr / zarar seyri")
+        st.line_chart(pd.DataFrame(rows).set_index("Bahis"), height=220, color="#2ee27a")
+    if bets:
+        st.markdown("#### Bahisler")
+        flt = st.segmented_control("Göster", ["Tümü", "Bekleyen", "Sonuçlanan"], default="Tümü", label_visibility="collapsed") or "Tümü"
+        view = [b for b in reversed(bets) if flt == "Tümü" or (flt == "Bekleyen") == (b.get("durum") is None)]
+        rows = []
+        for b in view:
+            r = ledger.ret(b)
+            rows.append({"Sonuç": results.ICON[b.get("durum")] + (" ✍️" if b.get("elle") else ""), "Tarih": b["t"][5:16].replace("T", " "),
+                         "Bahis": " | ".join(f"{c['Bahis']}" for c in b["legs"]), "Maç": " | ".join(f"{c['Spor']} {c['Maç']}" for c in b["legs"]),
+                         "Oran": f"{b['oran']:.2f}", "Tutar": tl(b["tutar"]),
+                         "Net": "—" if r is None else f"{r - b['tutar']:+,.0f} TL".replace(",", "."),
+                         "CLV": f"{b['clv'] * 100:+.1f}%" if b.get("clv") is not None else ""})
+        st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
+        with st.expander("Bir bahsi düzelt / sil"):
+            ids = [b["id"] for b in reversed(bets)]
+            lab = {b["id"]: f"{b['t'][5:16].replace('T', ' ')} · {' | '.join(c['Bahis'] for c in b['legs'])} · {b['oran']:.2f}" for b in bets}
+            bid = st.selectbox("Bahis", ids, format_func=lab.get)
+            b = next(x for x in bets if x["id"] == bid)
+            c = st.columns(3)
+            res = c[0].selectbox("Sonuç", ["Otomatik", "Kazandı", "Kaybetti", "İade"], key="mr")
+            odd = c[1].number_input("Oran", min_value=1.01, value=float(b["oran"]), step=0.05, key=f"mo{bid}")
+            stake = c[2].number_input("Tutar", min_value=1.0, value=float(b["tutar"]), step=5.0, key=f"ms{bid}")
+            c = st.columns(2)
+            if c[0].button("Kaydet", type="primary", width="stretch"):
+                b["oran"], b["tutar"] = round(odd, 2), round(stake, 2)
+                if res == "Otomatik":
+                    b["elle"], b["durum"] = False, None
+                else:
+                    b["elle"], b["durum"] = True, {"Kazandı": True, "Kaybetti": False, "İade": "iade"}[res]
+                save_bets()
+                st.rerun()
+            if c[1].button("Sil", width="stretch"):
+                ss.bets = [x for x in bets if x["id"] != bid]
+                save_bets()
+                st.rerun()
+    with st.expander("Yedekle / geri yükle (CSV)"):
+        st.download_button("CSV indir", ledger.to_csv(bets), file_name=f"bahis_defteri_{datetime.now(TZ):%Y%m%d}.csv", mime="text/csv")
+        up = st.file_uploader("CSV yükle (mevcut kayıtlarla birleştirilir)", type=["csv"])
+        if up is not None and st.button("Yüklemeyi onayla"):
+            have = {b["id"] for b in bets}
+            add = [b for b in ledger.from_csv(up.getvalue()) if b.get("id") not in have]
+            ss.bets = bets + add
+            save_bets()
+            st.success(f"{len(add)} bahis eklendi.")
+
+
 # ================================================================ sekmeler
 with tab_day:
     day_tab()
@@ -942,6 +1098,8 @@ with tab_pre:
     soccer_pre() if sport.startswith("⚽") else nba_pre()
 with tab_live:
     soccer_live_tab() if sport.startswith("⚽") else nba_live_tab()
+with tab_book:
+    book_tab()
 with tab_help:
     st.markdown("""
 **Veri:** ESPN'in herkese açık verisi (ücretsiz, anahtarsız, güncel sezon): fikstür, canlı istatistik, ilk 11, puan durumu,
@@ -975,6 +1133,10 @@ daha çok ağırlık veren bir güç modeli kurulur (her ligin kendi ev avantaj�
 motivasyon, dinlenme, hava ve hakem eklenir. Korner/kart/şut beklentileri ve ilk yarı gol payı da sezon boyu veriden gelir.
 The Odds API anahtarı varsa **Pinnacle**'ın marjsız oranları "gerçek olasılık" referansı olarak %75 ağırlıkla kullanılır;
 değer bu referansa karşı aranır.
+
+**📒 Defterim (kalıcı kayıt için):** github.com → profil → Settings → Developer settings → Personal access tokens →
+Tokens (classic) → Generate new token (classic). Yalnız **gist** kutusunu işaretleyin, süreyi "No expiration" seçin.
+Oluşan anahtarı Streamlit'te Secrets'a `GITHUB_TOKEN = "ghp_..."` olarak ekleyin. Defter hesabınızda gizli bir gist olarak tutulur.
 
 **Dürüst sınırlar:** Hiçbir model sonucu garanti etmez; değer ancak çok sayıda bahiste ortaya çıkar. Piyasa genelde
 çok isabetlidir; model ondan çok ayrışıyorsa çoğu zaman piyasa haklıdır. ESPN futbolda sakatlık listesi vermez.
