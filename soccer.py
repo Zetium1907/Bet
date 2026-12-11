@@ -91,7 +91,7 @@ def last_five(summary, tid):
                 hs, as_ = _float(g.get("homeTeamScore")), _float(g.get("awayTeamScore"))
                 if hs is None or as_ is None:
                     continue
-                rows.append({"date": g.get("gameDate"), "res": g.get("gameResult"), "gf": hs if home else as_,
+                rows.append({"date": g.get("gameDate"), "res": g.get("gameResult"), "gf": hs if home else as_, "lgname": g.get("leagueName"),
                              "ga": as_ if home else hs, "home": home, "lg": g.get("leagueAbbreviation") or g.get("leagueName"),
                              "opp": (g.get("opponent") or {}).get("displayName"), "id": g.get("id")})
             return rows
@@ -569,3 +569,104 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
                     alert(f"lo-{side}-{b['line']}-{odd}", "high", f"Canlı oranda değer: {side} {b['line']}",
                           f"{b['bm']} {odd:.2f}, olasılık %{p * 100:.0f} (adil {1 / p:.2f}) → değer %{(p * odd - 1) * 100:+.0f}. Oranı sitede doğrulayın.")
     return r
+
+
+
+# ============================================================ takım istatistikleri
+TSTAT = {"total": "şut", "on": "isabetli şut", "saves": "kaleci kurtarışı", "corners": "korner", "cards": "kart"}
+_BOX = {"totalShots": "total", "shotsOnTarget": "on", "saves": "saves", "wonCorners": "corners", "yellowCards": "yc", "redCards": "rc"}
+
+
+def box_stats(summary):
+    """Bitmiş/canlı maç kutusu → {'home': {...}, 'away': {...}, ids}"""
+    T, _ = teams(summary)
+    out = {}
+    for t in ((summary or {}).get("boxscore") or {}).get("teams") or []:
+        side = t.get("homeAway") or ("home" if str((t.get("team") or {}).get("id")) == T.get("home", {}).get("id") else "away")
+        d = {}
+        for s in t.get("statistics") or []:
+            k = _BOX.get(s.get("name"))
+            if k:
+                d[k] = _float(s.get("displayValue"), 0.0)
+        if d:
+            d["cards"] = d.get("yc", 0) + d.get("rc", 0)
+            out[side] = d
+    return out, T
+
+
+def team_profile(past, tid):
+    """Son maç özetlerinden takımın yaptığı/rakibine yaptırdığı ortalamalar."""
+    f, a, goals, n = {}, {}, 0.0, 0
+    for S in past:
+        bx, T = box_stats(S)
+        side = "home" if T.get("home", {}).get("id") == tid else ("away" if T.get("away", {}).get("id") == tid else None)
+        if not side or side not in bx or ("away" if side == "home" else "home") not in bx:
+            continue
+        opp = "away" if side == "home" else "home"
+        n += 1
+        for k in TSTAT:
+            f[k] = f.get(k, 0) + bx[side].get(k, 0)
+            a[k] = a.get(k, 0) + bx[opp].get(k, 0)
+        goals += _float(T[side].get("score"), 0)
+    if n < 2:
+        return None
+    return {"n": n, "for": {k: v / n for k, v in f.items()}, "against": {k: v / n for k, v in a.items()}, "gf": goals / n}
+
+
+PHI = {"total": 1.6, "on": 1.4, "saves": 1.3, "corners": 1.6, "cards": 1.4}
+
+
+def nb_over(mean, line, phi):
+    """Negatif binom: P(X > line), varyans = phi × ortalama."""
+    mean = max(mean, 0.05)
+    k = int(math.floor(line))
+    if phi <= 1.01:
+        return 1 - sum(math.exp(-mean) * mean**i / math.factorial(i) for i in range(k + 1))
+    r = mean / (phi - 1)
+    p = r / (r + mean)
+    pm = p**r
+    cdf = pm
+    for i in range(1, k + 1):
+        pm *= (i + r - 1) / i * (1 - p)
+        cdf += pm
+    return max(0.0, 1 - cdf)
+
+
+def team_stat_markets(lam, ph, pa, hname, aname):
+    """→ (beklentiler, seçimler). Seçim: {'Bahis','p','kod'}."""
+    if not ph or not pa:
+        return None, []
+    exp = {"home": {}, "away": {}}
+    for k in ("total", "on", "corners", "cards"):
+        eh = 0.5 * (ph["for"][k] + pa["against"][k])
+        ea = 0.5 * (pa["for"][k] + ph["against"][k])
+        if k != "cards":
+            kh = max(0.85, min(1.15, (lam[0] / max(0.4, ph["gf"])) ** 0.4)) * 1.04
+            ka = max(0.85, min(1.15, (lam[1] / max(0.4, pa["gf"])) ** 0.4)) * 0.96
+            eh, ea = eh * kh, ea * ka
+        exp["home"][k], exp["away"][k] = eh, ea
+    exp["home"]["saves"] = max(0.3, exp["away"]["on"] - 0.9 * lam[1])
+    exp["away"]["saves"] = max(0.3, exp["home"]["on"] - 0.9 * lam[0])
+    sel = []
+
+    def lines(mean, phi):
+        out = []
+        for ln in sorted({max(0.5, math.floor(mean - math.sqrt(phi * mean)) + 0.5), max(0.5, math.floor(mean) - 0.5),
+                          math.floor(mean) + 0.5, math.floor(mean + math.sqrt(phi * mean)) + 0.5}):
+            out.append(ln)
+        return out
+
+    for side, nm in (("home", hname), ("away", aname)):
+        for k in TSTAT:
+            m = exp[side][k]
+            for ln in lines(m, PHI[k]):
+                po = nb_over(m, ln, PHI[k])
+                sel.append({"Bahis": f"{'Ev' if side == 'home' else 'Dep'} {nm} {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("TS", side, k, "Ü", ln), "kat": k})
+                sel.append({"Bahis": f"{'Ev' if side == 'home' else 'Dep'} {nm} {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("TS", side, k, "A", ln), "kat": k})
+    for k in TSTAT:
+        m = exp["home"][k] + exp["away"][k]
+        for ln in lines(m, PHI[k]):
+            po = nb_over(m, ln, PHI[k] * 1.05)
+            sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("MS", k, "Ü", ln), "kat": k})
+            sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("MS", k, "A", ln), "kat": k})
+    return exp, [s for s in sel if 0.05 < s["p"] < 0.95]
