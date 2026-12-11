@@ -38,6 +38,8 @@ SOCCER = {
     "uefa.champions": "Şampiyonlar Ligi",
     "uefa.europa": "Avrupa Ligi",
     "uefa.europa.conf": "Konferans Ligi",
+    "ger.1": "Bundesliga",
+    "fra.1": "Ligue 1",
 }
 CUPS = {"uefa.champions", "uefa.europa", "uefa.europa.conf"}
 ODDS_SPORT = {
@@ -48,6 +50,8 @@ ODDS_SPORT = {
     "uefa.champions": "soccer_uefa_champs_league",
     "uefa.europa": "soccer_uefa_europa_league",
     "uefa.europa.conf": "soccer_uefa_europa_conference_league",
+    "ger.1": "soccer_germany_bundesliga",
+    "fra.1": "soccer_france_ligue_one",
 }
 
 
@@ -477,7 +481,8 @@ LEAGUE_NAME_SLUG = [
     ("premier league", "eng.1"), ("laliga", "esp.1"), ("la liga", "esp.1"), ("serie a", "ita.1"),
     ("super lig", "tur.1"), ("süper lig", "tur.1"), ("fa cup", "eng.fa"), ("carabao", "eng.league_cup"),
     ("efl cup", "eng.league_cup"), ("copa del rey", "esp.copa_del_rey"), ("coppa italia", "ita.coppa_italia"),
-    ("turkish cup", "tur.cup"), ("türkiye kupası", "tur.cup"),
+    ("turkish cup", "tur.cup"), ("türkiye kupası", "tur.cup"), ("2. bundesliga", "ger.2"), ("bundesliga", "ger.1"),
+    ("dfb pokal", "ger.dfb_pokal"), ("ligue 1", "fra.1"), ("coupe de france", "fra.coupe_de_france"),
 ]
 
 
@@ -497,4 +502,70 @@ def soccer_past_summary(eid, hint_lg, league_name=None):
             continue
         if d and (d.get("boxscore") or {}).get("teams"):
             return d
+    return None
+
+
+
+# --------------------------------------------------------- oran hareketi (🔥)
+def _best_main(books):
+    best = {}
+    for b in books or []:
+        for k, v in (b.get("mk") or {}).items():
+            if v and (k in ("1", "X", "2") or re.fullmatch(r"[ÜA]\d+\.5", k)):
+                best[k] = max(best.get(k, 0), float(v))
+    return best
+
+
+def record_odds(eid, books):
+    """Her analizde en iyi oranları zaman damgasıyla saklar (sunucu açık kaldıkça birikir)."""
+    best = _best_main(books)
+    if not best:
+        return
+    p = CACHE / f"oh_{eid}.json"
+    hist = _read(p) or []
+    now = time.time()
+    if hist and (now - hist[-1]["t"] < 600 or hist[-1]["o"] == best):
+        return
+    hist.append({"t": now, "o": best})
+    try:
+        p.write_text(json.dumps(hist[-80:]))
+    except Exception:
+        pass
+
+
+def steam(eid, books, hours=6, min_drop=0.06):
+    """Oranı düşen pazarlar: önce kendi geçmişimiz (son `hours` saat), yoksa sitenin açılış oranı."""
+    out = []
+    now_best = _best_main(books)
+    hist = _read(CACHE / f"oh_{eid}.json") or []
+    t = time.time()
+    old = next((h for h in hist if t - h["t"] <= hours * 3600 and t - h["t"] >= 1800), None)
+    if old:
+        hrs = (t - old["t"]) / 3600
+        for k, v in now_best.items():
+            o = old["o"].get(k)
+            if o and v and o / v - 1 >= min_drop:
+                out.append({"Pazar": k, "Önce": o, "Şimdi": v, "Düşüş": o / v - 1, "Süre": f"son {hrs:.0f} saat"})
+    if not out:
+        for b in books or []:
+            op, mk = b.get("open") or {}, b.get("mk") or {}
+            ln = b.get("line")
+            pairs = [("1", "1"), ("X", "X"), ("2", "2")]
+            if ln is not None and op.get("line") == ln:
+                lbl = f"{ln:g}" if ln != int(ln) else f"{ln:.1f}"
+                pairs.append(("over", "Ü" + lbl))
+            for ok, mkk in pairs:
+                o, v = op.get(ok), mk.get(mkk)
+                if o and v and o / v - 1 >= 0.08:
+                    out.append({"Pazar": mkk, "Önce": o, "Şimdi": v, "Düşüş": o / v - 1, "Süre": f"açılıştan beri ({b['bm']})"})
+    out.sort(key=lambda r: -r["Düşüş"])
+    return out
+
+
+def margin(book):
+    mk = book.get("mk") or {}
+    if all(mk.get(k) for k in ("1", "X", "2")):
+        return sum(1 / mk[k] for k in ("1", "X", "2")) - 1
+    if mk.get("1") and mk.get("2") and not mk.get("X"):
+        return 1 / mk["1"] + 1 / mk["2"] - 1
     return None
