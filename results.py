@@ -1,0 +1,194 @@
+"""Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
+from __future__ import annotations
+
+import json
+import math
+
+import espn
+import nba
+import soccer
+from coupons import _esym
+
+SNAP = espn.CACHE
+
+
+# ------------------------------------------------------------------ kayıt
+def save_snapshot(day, bundle):
+    p = SNAP / f"kupon_{day.isoformat()}.json"
+    if p.exists():
+        return False  # günün İLK önerisi saklanır
+    try:
+        p.write_text(json.dumps(bundle, ensure_ascii=False, default=str))
+        return True
+    except Exception:
+        return False
+
+
+def load_snapshot(day):
+    p = SNAP / f"kupon_{day.isoformat()}.json"
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ sonuçlar
+def soccer_result(S):
+    T, comp = soccer.teams(S)
+    done = ((comp.get("status") or {}).get("type") or {}).get("state") == "post"
+    gh, ga = int(soccer._float(T.get("home", {}).get("score"), 0)), int(soccer._float(T.get("away", {}).get("score"), 0))
+    h1 = h2 = None
+    ls = {c.get("homeAway"): c.get("linescores") or [] for c in comp.get("competitors") or []}
+    try:
+        a = [int(float(x.get("displayValue", x.get("value")))) for x in ls["home"][:2]]
+        b = [int(float(x.get("displayValue", x.get("value")))) for x in ls["away"][:2]]
+        if len(a) == 2 and len(b) == 2:
+            h1, h2 = (a[0], b[0]), (a[1], b[1])
+            gh, ga = a[0] + a[1], b[0] + b[1]  # 90 dakika (uzatma hariç)
+    except (KeyError, ValueError, TypeError):
+        pass
+    box, _ = soccer.box_stats(S)
+    return {"done": done, "gh": gh, "ga": ga, "h1": h1, "h2": h2, "box": box}
+
+
+def nba_result(S):
+    s = nba.live_state(S)
+    return {"done": s["final"], "hs": s["score"][0], "as": s["score"][1], "players": s["players"]}
+
+
+def _ou(val, ou, line):
+    if val == line:
+        return None  # iade
+    return val > line if ou in ("Ü", "Üst") else val < line
+
+
+SPC = {
+    "İY 0.5 Üst": lambda h1, h2: sum(h1) >= 1,
+    "İY 1.5 Üst": lambda h1, h2: sum(h1) >= 2,
+    "2Y 1.5 Üst": lambda h1, h2: sum(h2) >= 2,
+    "İki yarıda da gol olur": lambda h1, h2: sum(h1) >= 1 and sum(h2) >= 1,
+    "İki yarı da 1.5 Üst": lambda h1, h2: sum(h1) >= 2 and sum(h2) >= 2,
+    "İY KG Var": lambda h1, h2: min(h1) >= 1,
+    "2Y KG Var": lambda h1, h2: min(h2) >= 1,
+    "İki takım da iki yarıda gol atar": lambda h1, h2: min(h1) >= 1 and min(h2) >= 1,
+    "Ev iki yarıda da gol atar": lambda h1, h2: h1[0] >= 1 and h2[0] >= 1,
+    "Dep iki yarıda da gol atar": lambda h1, h2: h1[1] >= 1 and h2[1] >= 1,
+    "2. yarı daha gollü": lambda h1, h2: sum(h2) > sum(h1),
+}
+
+
+def settle(sel, res):
+    """True = tuttu, False = yattı, 'iade', None = sonuç yok/bekliyor."""
+    if not res or not res.get("done"):
+        return None
+    k = tuple(sel["kod"]) if sel.get("kod") else ()
+    if not k:
+        return None
+    t = k[0]
+    if sel["Spor"] == "⚽":
+        gh, ga = res["gh"], res["ga"]
+        tot = gh + ga
+        simple = {"1": gh > ga, "X": gh == ga, "2": gh < ga, "1X": gh >= ga, "X2": gh <= ga, "12": gh != ga,
+                  "KG Var": gh > 0 and ga > 0, "KG Yok": gh == 0 or ga == 0,
+                  "KG Var & 2.5 Üst": gh > 0 and ga > 0 and tot >= 3, "1 & 1.5 Üst": gh > ga and tot >= 2, "2 & 1.5 Üst": ga > gh and tot >= 2}
+        if t in simple:
+            return simple[t]
+        if t in ("Ü", "A"):
+            r = _ou(tot, t, k[1])
+            return "iade" if r is None else r
+        if t == "SPC":
+            name = k[1]
+            if name in simple:
+                return simple[name]
+            if res.get("h1") is None or name not in SPC:
+                return None
+            return SPC[name](res["h1"], res["h2"])
+        if t == "TS":
+            _, side, stat, ou, line = k
+            v = (res["box"].get(side) or {}).get(stat)
+            if v is None:
+                return None
+            r = _ou(v, ou, line)
+            return "iade" if r is None else r
+        if t == "MS":
+            _, stat, ou, line = k
+            if not res["box"].get("home") or not res["box"].get("away"):
+                return None
+            r = _ou(res["box"]["home"].get(stat, 0) + res["box"]["away"].get(stat, 0), ou, line)
+            return "iade" if r is None else r
+        return None
+    # NBA
+    hs, as_ = res["hs"], res["as"]
+    if t == "ML":
+        return hs > as_ if k[1] == "home" else as_ > hs
+    if t == "HND":
+        m = (hs - as_) if k[1] == "home" else (as_ - hs)
+        r = m + k[2]
+        return "iade" if r == 0 else r > 0
+    if t == "TOT":
+        r = _ou(hs + as_, k[1], k[2])
+        return "iade" if r is None else r
+    if t == "PP":
+        _, pid, stat, ou, line = k
+        pl = res["players"].get(str(pid))
+        if not pl or pl.get("dnp") or pl.get("MIN", 0) == 0:
+            return "iade"
+        r = _ou(pl.get(stat, 0), ou, line)
+        return "iade" if r is None else r
+    return None
+
+
+def fetch_results(selections):
+    """Seçimlerdeki maçların sonuçları: {mid: sonuç}"""
+    jobs = {}
+    for c in selections:
+        jobs[c["mid"]] = (c["Spor"], c.get("lg"))
+
+    def one(item):
+        mid, (sp, lg) = item
+        try:
+            if sp == "⚽":
+                S = espn.soccer_summary(lg, mid, ttl=600) if lg else None
+                return mid, soccer_result(S) if S else None
+            S = espn.nba_summary(mid, ttl=600)
+            return mid, nba_result(S) if S else None
+        except Exception:
+            return mid, None
+    return dict(espn.pmap(one, list(jobs.items()), workers=8))
+
+
+ICON = {True: "✅", False: "❌", "iade": "↩️", None: "⏳"}
+
+
+def grade_combo(combo, results):
+    rows, st, odds = [], [], 1.0
+    for c in combo["secimler"]:
+        r = settle(c, results.get(c["mid"]))
+        st.append(r)
+        rows.append({**c, "Sonuç": ICON[r]})
+        if r is True:
+            odds *= c["Oran"]
+    if any(x is False for x in st):
+        status = False
+    elif any(x is None for x in st):
+        status = None
+    elif all(x == "iade" for x in st):
+        status = "iade"
+    else:
+        status = True
+    return rows, status, odds
+
+
+def grade_system(sc, results, unit):
+    sel = sc["secimler"]
+    k = sc["oneri"]["k"]
+    n = len(sel)
+    res = [settle(c, results.get(c["mid"])) for c in sel]
+    rows = [{**c, "Sonuç": ICON[r]} for c, r in zip(sel, res)]
+    if any(r is None for r in res):
+        return rows, None, 0, 0, math.comb(n, k) * unit
+    odds = [c["Oran"] if r is True else (1.0 if r == "iade" else 0.0) for c, r in zip(sel, res)]
+    hits = sum(1 for r in res if r is True or r == "iade")
+    payout = _esym(odds, k) * unit
+    cost = math.comb(n, k) * unit
+    return rows, hits >= k, hits, payout, cost
