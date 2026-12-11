@@ -306,7 +306,16 @@ def soccer_analysis_raw(ev, mw, key):
         ref = extra.referee_info(lg, S)
     except Exception:
         ref = None
-    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref)
+    dc = h1s = None
+    if lg not in espn.CUPS:
+        try:
+            comp_ = ((S.get("header") or {}).get("competitions") or [{}])[0]
+            dc = extra.dc_lambda(lg, T["home"]["id"], T["away"]["id"], bool(comp_.get("neutralSite")))
+            h1s = extra.h1_share(lg, T["home"]["id"], T["away"]["id"])
+        except Exception:
+            dc = h1s = None
+    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc)
+    res["h1_share"] = h1s
     res["xg"], res["absn"], res["ref"] = xg, absn, ref
     espn.record_odds(eid, books)
     res["steam"] = espn.steam(eid, books)
@@ -316,7 +325,8 @@ def soccer_analysis_raw(ev, mw, key):
         prof = {}
         ko = res["kickoff"]
         for side in ("home", "away"):
-            prof[side] = soccer.team_profile(past[side], res[side]["id"])
+            sp = extra.season_profile(lg, res[side]["id"]) if lg not in espn.CUPS else None
+            prof[side] = sp or soccer.team_profile(past[side], res[side]["id"])
         res["tstat_exp"], res["tstat_sel"] = soccer.team_stat_markets(res["lam"], prof["home"], prof["away"],
                                                                       res["home"]["name"], res["away"]["name"], (ref or {}).get("k", 1.0))
         res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
@@ -463,7 +473,7 @@ def show_soccer(a):
             rows.append({"Bahis": s["Bahis"], "Olasılık": pct(s["p"]), "Adil oran": f"{1 / s['p']:.2f}", "Tahmini oran": f"≈{0.9 / s['p']:.2f}"})
         if rows:
             st.dataframe(green(pd.DataFrame(rows[:10])), hide_index=True, width="stretch")
-        st.caption(f"Son {a['tstat_n'][0]} (ev) ve {a['tstat_n'][1]} (dep) maçın şut/korner/kart verisinden. Bu pazarların oranı veri "
+        st.caption(f"Ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın şut/korner/kart verisinden (son maçlar daha ağır). Bu pazarların oranı veri "
                    "kaynağında yok: sitedeki oran \"Adil oran\"dan yüksekse değerli.")
     else:
         st.write("Bu takımların geçmiş maç istatistikleri alınamadı.")
@@ -543,7 +553,7 @@ def c_nba_analysis(ev, mw, key, nonce):
     inj = nba.injuries(S)
     ko = espn.local_dt(comp.get("date") or ev["date"])
     profiles = {side: c_team_profiles(T[side]["id"], tuple(sorted(inj.get(T[side]["id"], {}).items())), ko) for side in ("home", "away")}
-    books = espn.espn_odds_list(S, ev)
+    books = espn.espn_odds_list(S, ev) + (espn.oddsapi_nba_books(key, T["home"]["name"], T["away"]["name"], ko) if key else [])
     g = nba.analyze_game(ev, S, espn.nba_standings(), books, profiles, mw)
     lines = espn.oddsapi_nba_props(key, T["home"]["name"], T["away"]["name"], ko) if key else {}
     props = nba.player_props(g, profiles, lines)
@@ -708,8 +718,8 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             hot.append({"Maç": f"⚽ {a['kickoff']:%H:%M} {lbl}", "Hareket": a["steam"]})
             lbl = "🔥 " + lbl
         m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}"}
-        extra = coupons.special_markets(a["lam"], soccer.score_matrix(*a["lam"]))
-        pool += coupons.candidates(m, a["recs"], extra, a["confidence"], "⚽", a.get("tstat_sel"))
+        extra_m = coupons.special_markets(a["lam"], soccer.score_matrix(*a["lam"]), (a.get("h1_share") or (None,))[0])
+        pool += coupons.candidates(m, a["recs"], extra_m, a["confidence"], "⚽", a.get("tstat_sel"))
     if with_nba:
         stand = espn.nba_standings()
         for e in espn.nba_events(day):
@@ -807,44 +817,46 @@ def system_box(mode, sc, unit, graded=None):
 
 def show_bundle(b, unit, results_map=None):
     R = results_map
-    st.markdown("#### En önerilen seçimler")
+    st.markdown("#### Tekli değer bahisleri (ana öneri)")
     if b["top"]:
         rows = []
         for x in b["top"]:
-            r = {"Derece": stars(x["Yıldız"]), "Bahis": star_mark(x["Bahis"], x["Yıldız"]), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
-                 "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}", "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])),
+            r = {"Bahis": star_mark(x["Bahis"], x.get("Yıldız")), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
+                 "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])), "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}",
                  "Site": x["Site"]}
             if R is not None:
                 r = {"Sonuç": results.ICON[results.settle(x, R.get(x["mid"]))], **r}
             rows.append(r)
         st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
+        st.caption("Yalnız gerçek oranlı ve değeri en az %5 olan seçimler. Profesyoneller ağırlıklı olarak tekli oynar; "
+                   "tutar kasanıza göre kesirli Kelly'dir. Değer, oynadığınız sitenin oranına göre değişir: sitedeki oran "
+                   "buradakinden düşükse değer azalır.")
     else:
-        st.write("Oranlarda belirgin değer bulunan seçim yok.")
+        st.write("Bugün değeri %5'i geçen gerçek oranlı seçim yok. Bahis yapmamak da bir karardır.")
 
-    st.markdown("#### Kombine kuponlar")
+    st.markdown("#### Profesyonel kombineler (en fazla 2-3 maç)")
     if not b["kombine"]:
-        st.write("Kombine oluşturacak kadar uygun seçim yok.")
+        st.write("Kurallara uyan (gerçek oran, pozitif değer) kombine yok.")
     for name, desc, k in b["kombine"]:
         combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
 
-    st.markdown("#### İstatistik kuponları (korner · kart · şut · kurtarış)")
-    if not b["stat"]:
-        st.write("Takım istatistiği bulunan yeterli maç yok.")
-    for name, k in b["stat"]:
-        combo_box(name, "", k, unit, results.grade_combo(k, R) if R is not None else None)
-    if b["stat"]:
-        st.caption("Takımların son maçlarındaki şut, isabetli şut, kurtarış, korner ve kart ortalamalarından; oranlar tahmini (≈).")
-
-    st.markdown("#### NBA oyuncu kuponları")
-    if not b["props"]:
-        st.write("NBA oyuncu kuponu için uygun seçim yok (NBA ve oyuncu seçenekleri açık mı?).")
-    for name, desc, k in b["props"]:
-        combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
-
-    st.markdown("#### 10 maçlık sistem kuponları")
-    st.caption("Sistem k/10: 10 seçimden herhangi k tanesi tutarsa kazanırsınız; her k'lı kombinasyon ayrı kupondur. Maliyet = kupon sayısı × birim.")
-    for mode, sc in b["system"]:
-        system_box(mode, sc, unit, results.grade_system(sc, R, unit) if (R is not None and sc) else None)
+    with st.expander("🎲 Eğlence kuponları — tahmini oran, beklenen değer çoğu zaman eksi", expanded=R is not None):
+        st.caption("Bu kuponlarda oranlar tahminidir (≈) ya da çok seçim marjı katlar. Uzun vadede kaybettirmesi beklenir; "
+                   "küçük tutarla, eğlence için.")
+        st.markdown("##### İstatistik kuponları (korner · kart · şut · kurtarış)")
+        if not b["stat"]:
+            st.write("Takım istatistiği bulunan yeterli maç yok.")
+        for name, k in b["stat"]:
+            combo_box(name, "", k, unit, results.grade_combo(k, R) if R is not None else None)
+        st.markdown("##### NBA oyuncu kuponları")
+        if not b["props"]:
+            st.write("Uygun oyuncu seçimi yok.")
+        for name, desc, k in b["props"]:
+            combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
+        st.markdown("##### 10 maçlık sistem kuponları")
+        st.caption("Sistem k/10: herhangi k seçim tutarsa kazanır; her k'lı kombinasyon ayrı kupondur. Maliyet = kupon sayısı × birim.")
+        for mode, sc in b["system"]:
+            system_box(mode, sc, unit, results.grade_system(sc, R, unit) if (R is not None and sc) else None)
 
 
 def all_selections(b):
@@ -915,9 +927,11 @@ def day_tab():
     st.caption("ROI: sonuçlanan kombine, istatistik, oyuncu ve sistem kuponları birim bahisle oynanmış sayılır. CLV (kapanış oranı farkı): "
                "önerdiğimiz oran / maç başlarkenki oran − 1. Uzun vadede pozitif CLV, doğru tarafta olduğunuzun en güvenilir işaretidir.")
     # özet
-    done = [results.grade_combo(k, R)[1] for _, _, k in b["kombine"] + b["props"]] + [results.grade_combo(k, R)[1] for _, k in b["stat"]]
-    kpis([("Kombine/istatistik/oyuncu kuponu", f"{len(done)}"), ("✅ Tutan", f"{sum(1 for x in done if x is True)}"),
-          ("❌ Yatan", f"{sum(1 for x in done if x is False)}"), ("⏳ Bekleyen", f"{sum(1 for x in done if x is None)}")])
+    sg = [results.settle(x, R.get(x["mid"])) for x in b["top"]]
+    kp = [results.grade_combo(k, R)[1] for _, _, k in b["kombine"]]
+    kpis([("Tekli: ✅ / ❌", f"{sum(1 for x in sg if x is True)} / {sum(1 for x in sg if x is False)}"),
+          ("Profesyonel kombine: ✅ / ❌", f"{sum(1 for x in kp if x is True)} / {sum(1 for x in kp if x is False)}"),
+          ("⏳ Bekleyen", f"{sum(1 for x in sg + kp if x is None)}")])
     show_bundle(b, unit, R)
 
 
@@ -951,13 +965,16 @@ fark açılma riski, iç/dış saha farkı. Canlıda (yalnız takım bazlı): te
 ≈ tahmini oran. **Tutar:** kasanıza göre kesirli Kelly (kenar çubuğu), en fazla kasanın %3'ü.
 **CLV:** önerilen oranın kapanış oranına göre farkı; uzun vadede pozitif CLV en güvenilir başarı ölçüsüdür.
 
-**Günün önerileri:** Günün başlamamış tüm maçları taranır. En değerli seçimler, 3 kombine kupon (Güvenli, Dengeli,
-Değer avcısı) ve 10 maçlık sistem kuponları (karma, yarı pazarları, sürpriz) önerilir. İki yarıda 1.5 üst, iki takım da
-iki yarıda gol, İY/2Y KG gibi pazarlar gol beklentisinin yarılara bölünmesiyle hesaplanır; bu pazarların oranı veri
-kaynağında olmadığı için "≈" ile gösterilen oran tahminidir. Sitedeki oran "Adil oran"dan yüksekse seçim değerlidir.
-İstatistik kuponları (korner, kart, şut, isabetli şut, kaleci kurtarışı) iki takımın son 4'er maçının kutu skorlarından,
-NBA oyuncu kuponları oyuncu maç kayıtlarından kurulur. "Geçmiş kuponların sonuçları" görünümü o günün ilk önerisini
-maç sonuçlarıyla ✅ ❌ olarak değerlendirir (↩️ iade, ⏳ bekliyor).
+**Günün önerileri (profesyonel kurallar):** Ana öneri **tekli bahislerdir**: yalnız gerçek oranlı ve değeri en az %5 olan
+seçimler, kasanıza göre Kelly tutarıyla. Kombineler en fazla 2-3 maçtır ve beklenen değeri pozitif olmak zorundadır.
+Tahmini oranlı istatistik kuponları, yarı pazarları ve 10 maçlık sistemler ayrı "🎲 Eğlence" bölümündedir; uzun vadede
+kaybettirmesi beklenir. "Geçmiş sonuçlar" görünümü önerileri ✅ ❌ olarak değerlendirir, kâr/zarar ve CLV gösterir.
+
+**Model:** İlk 7 lig dışındaki kupalar hariç, ligin bütün sezon sonuçlarından rakip gücüne göre düzeltilmiş, son maçlara
+daha çok ağırlık veren bir güç modeli kurulur (her ligin kendi ev avantajıyla). Üstüne xG, eksik oyuncular, form,
+motivasyon, dinlenme, hava ve hakem eklenir. Korner/kart/şut beklentileri ve ilk yarı gol payı da sezon boyu veriden gelir.
+The Odds API anahtarı varsa **Pinnacle**'ın marjsız oranları "gerçek olasılık" referansı olarak %75 ağırlıkla kullanılır;
+değer bu referansa karşı aranır.
 
 **Dürüst sınırlar:** Hiçbir model sonucu garanti etmez; değer ancak çok sayıda bahiste ortaya çıkar. Piyasa genelde
 çok isabetlidir; model ondan çok ayrışıyorsa çoğu zaman piyasa haklıdır. ESPN futbolda sakatlık listesi vermez.
