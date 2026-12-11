@@ -227,6 +227,12 @@ def clv(sel, res):
 def roi(b, R, unit):
     stake = ret = 0.0
     clvs = []
+    for c in b["top"]:  # tekli bahisler
+        s = settle(c, R.get(c["mid"]))
+        if s is None:
+            continue
+        stake += unit
+        ret += unit * c["Oran"] if s is True else (unit if s == "iade" else 0)
     combos = [k for _, _, k in b["kombine"] + b["props"]] + [k for _, k in b["stat"]]
     for k in combos:
         _, status, odds = grade_combo(k, R)
