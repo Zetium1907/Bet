@@ -18,6 +18,7 @@ import streamlit as st
 import espn
 import nba
 import soccer
+import sofa
 import coupons
 import results
 import ledger
@@ -109,7 +110,7 @@ with st.sidebar:
     ss.sound = st.toggle("🔔 Canlı uyarıda ses", value=ss.get("sound", True),
                          help="iPhone'da sessiz mod kapalı olmalı. Safari otomatik sesi engelleyebilir; yanıp sönen uyarı yine görünür.")
 
-st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · 9 lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
+st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · {len(SOCCER)} lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
             "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
 sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA"], default="⚽ Futbol", label_visibility="collapsed") or "⚽ Futbol"
 tab_day, tab_pre, tab_live, tab_book, tab_help = st.tabs(["⭐ Günün önerileri", "📋 Maç önü", "🔴 Canlı", "📒 Defterim", "ℹ️ Nasıl çalışır"])
@@ -303,11 +304,13 @@ def _last_alert(key):
     return recent, f[0]["title"]
 
 
-def rec_table(recs, value_col=True):
+def rec_table(recs, value_col=True, scen=None, mid=None, lam=None):
     rows = []
     for r in recs:
         single = r["Değer"] >= coupons.MIN_EDGE and r["Olasılık"] >= 0.30 and "Asya" not in r["Bahis"]
+        fit = coupons.scenario_fit({"Spor": "⚽", "mid": mid, "kod": r.get("kod"), "lam": lam}, scen) if scen else None
         rows.append({"Derece": stars(r["Yıldız"]), "Bahis": star_mark(r["Bahis"], r["Yıldız"]), "Tekli öneri": "✅" if single else "",
+                     **({"Senaryo": fit} if fit is not None else {}),
                      "Oran": f"{r['En iyi oran']:.2f}",
                      "Olasılık": pct(r["Olasılık"]), "Değer": f"{r['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(r["Olasılık"], r["En iyi oran"])),
                      "Adil oran": f"{r['Adil oran']:.2f}" if r.get("Adil oran") else "—", "Site": r["Site"]})
@@ -378,15 +381,16 @@ def soccer_analysis_raw(ev, mw, key):
         ref = extra.referee_info(lg, S)
     except Exception:
         ref = None
-    dc = h1s = None
+    dc = h1s = rho = None
     if lg not in espn.CUPS:
         try:
             comp_ = ((S.get("header") or {}).get("competitions") or [{}])[0]
             dc = extra.dc_lambda(lg, T["home"]["id"], T["away"]["id"], bool(comp_.get("neutralSite")))
             h1s = extra.h1_share(lg, T["home"]["id"], T["away"]["id"])
+            rho = extra.league_rho(lg)
         except Exception:
-            dc = h1s = None
-    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc)
+            dc = h1s = rho = None
+    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc, rho)
     res["h1_share"] = h1s
     res["eid"], res["lg"] = eid, lg
     res["xg"], res["absn"], res["ref"] = xg, absn, ref
@@ -401,7 +405,8 @@ def soccer_analysis_raw(ev, mw, key):
             sp = extra.season_profile(lg, res[side]["id"]) if lg not in espn.CUPS else None
             prof[side] = sp or soccer.team_profile(past[side], res[side]["id"])
         res["tstat_exp"], res["tstat_sel"] = soccer.team_stat_markets(res["lam"], prof["home"], prof["away"],
-                                                                      res["home"]["name"], res["away"]["name"], (ref or {}).get("k", 1.0))
+                                                                      res["home"]["name"], res["away"]["name"],
+                                                                      (ref or {}).get("k", 1.0) * (1.15 if res.get("derby") else 1.0))
         res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
     except Exception:
         res["tstat_exp"], res["tstat_sel"], res["tstat_n"] = None, [], (0, 0)
@@ -461,6 +466,11 @@ def show_soccer(a):
     st.markdown(f"<div class='sub'>{a['kickoff']:%d.%m %H:%M} · {html.escape(a['note'] or '')} · {html.escape(a['venue'] or '')} · "
                 f"Hakem: {html.escape(a['referee'] or 'açıklanmadı')} · Oran kaynakları: {html.escape(', '.join(a['books']) or 'yok')}</div>",
                 unsafe_allow_html=True)
+    coupons.register_match(a["eid"], a["lam"], (a.get("h1_share") or (None,))[0])
+    scen, comm = soccer.commentary(a, a.get("steam"))
+    with st.container(border=True):
+        st.markdown("**🧠 Analist yorumu**")
+        st.markdown("\n\n".join(comm))
     if a["confirmed"]:
         st.success("İlk 11'ler açıklandı — analiz kadrolara göre güncel.")
     else:
@@ -487,7 +497,7 @@ def show_soccer(a):
                                  for n, v in a["conf_parts"]), unsafe_allow_html=True)
     st.markdown("#### Önerilen bahisler")
     if a["recs"]:
-        df = rec_table(a["recs"])
+        df = rec_table(a["recs"], scen=scen, mid=a["eid"], lam=a["lam"])
         base = getattr(df, "data", df)
         good = base[[r["Yıldız"] >= 2 for r in a["recs"]]]
         st.dataframe(green(good) if len(good) else good, hide_index=True, width="stretch")
@@ -495,7 +505,8 @@ def show_soccer(a):
             st.write("Oranlarda belirgin değer yok. Bu maçı pas geçmek de bir karardır.")
         with st.expander("Tüm pazarlar"):
             st.dataframe(df, hide_index=True, width="stretch")
-        st.caption("✅ Tekli öneri = Günün önerileri'ndeki kurala uyan (gerçek oran, değer ≥ %5) bahis. "
+        st.caption("Senaryo: ✓ maçın model senaryosuyla uyumlu, ⚠️ ters = değer fiyattan geliyor ama senaryonun tersine (daha riskli). "
+                   "✅ Tekli öneri = Günün önerileri'ndeki kurala uyan (gerçek oran, değer ≥ %5) bahis. "
                    "⭐ = en değerli bahisler (4-5 yıldız). Olasılık = o bahsin tutma ihtimali. Değer = olasılık × oran − 1. "
                    "Tutar = kasanıza göre kesirli Kelly (en fazla kasanın %3'ü). Tek maçta garanti değildir.")
         m_ = {"id": a["eid"], "lg": a["lg"], "label": f"{H['name']} – {A['name']}", "time": f"{a['kickoff']:%H:%M}"}
@@ -590,6 +601,8 @@ def soccer_live_tab():
     c = st.columns(2)
     track = c[0].toggle("Takibi başlat", value=True, help=f"Her {interval} sn'de tüm canlı maçlar güncellenir.")
     auto = c[1].toggle("🎯 Uyarı gelen maça otomatik geç", value=True, key="auto_s")
+    use_sofa = st.toggle("Sofascore canlı verisi (gerçek xG, büyük pozisyon)", value=True, key="sofa",
+                         help="Sofascore sunucuları engellerse ESPN verisi ve tahmini xG kullanılır.")
     ss.setdefault("pre_lam", {})
 
     @st.fragment(run_every=interval if track else None)
@@ -607,6 +620,11 @@ def soccer_live_tab():
             if not S:
                 continue
             s = soccer.live_state(S)
+            if use_sofa:
+                try:
+                    s = soccer.refine_proxy(sofa.enrich(s, e.get("date")))
+                except Exception:
+                    pass
             h = ss.hist.setdefault(f"s{e['id']}", [])
             soccer.update_history(h, s)
             books = espn.espn_odds_list(S)
@@ -651,6 +669,11 @@ def soccer_live_tab():
         st.markdown(score_html(hn, an, r["score"][0], r["score"][1],
                                f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}",
                                s["teams"]["home"].get("logo"), s["teams"]["away"].get("logo")), unsafe_allow_html=True)
+        st.markdown(f"<span class='chip'>Canlı veri: {html.escape(r['src'])}</span>"
+                    f"<span class='chip'>{'xG (gerçek)' if r['real_xg'] else 'xG (tahmini)'}: 🏠 {r['xg'][0]:.2f} – {r['xg'][1]:.2f} ✈️</span>"
+                    + (f"<span class='chip'>Büyük pozisyon: {r['big'][0]:.0f} – {r['big'][1]:.0f}</span>" if sum(r["big"]) else "")
+                    + (f"<span class='chip'>Sofascore: {html.escape(sofa.STATUS['durum'])}</span>" if use_sofa and r["src"] != "Sofascore" else ""),
+                    unsafe_allow_html=True)
         kpis([("15 dk içinde gol", pct(r["p15"])), ("Kalan sürede gol", pct(r["prest"])), ("2+ gol daha", pct(r["p2"])),
               (f"Sonraki gol · 🏠 {hn}", pct(r["pnext"])), ("10 dk'da korner", pct(r["pc10"])), ("Korner (maç sonu)", f"{r['exp_c']:.1f}"),
               ("Kart (maç sonu)", f"{r['exp_k']:.1f}"), ("Beklenen skor", f"{r['exp_final'][0]:.1f} – {r['exp_final'][1]:.1f}")])
@@ -658,11 +681,14 @@ def soccer_live_tab():
         st.progress(min(1.0, max(0.0, r["share"])))
         render_feed(f"s{eid}")
         H, A = s["stats"]["home"], s["stats"]["away"]
-        names = [("İsabetli şut", "on"), ("Toplam şut", "total"), ("Bloklanan şut", "blocked"), ("Korner", "corners"), ("Orta", "crosses"),
-                 ("Topla oynama %", "poss"), ("Faul", "fouls"), ("Sarı kart", "yc"), ("Kırmızı kart", "rc"), ("Tahmini xG", "xg")]
+        names = [("xG" if r["real_xg"] else "Tahmini xG", "xg"), ("Büyük pozisyon", "big"), ("İsabetli şut", "on"), ("Toplam şut", "total"),
+                 ("Ceza sahası şutu", "inside"), ("Ceza sahasında topla buluşma", "touch"), ("Bloklanan şut", "blocked"), ("Korner", "corners"),
+                 ("Orta", "crosses"), ("Topla oynama %", "poss"), ("Faul", "fouls"), ("Sarı kart", "yc"), ("Kırmızı kart", "rc")]
+        names = [(n, k) for n, k in names if k in ("xg", "on", "total", "corners", "poss", "fouls", "yc", "rc") or H.get(k) or A.get(k)]
         with st.expander("İstatistikler", expanded=False):
-            st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {hn}": f"{H[k]:.2f}" if k == "xg" else f"{H[k]:.0f}",
-                                        f"✈️ {an}": f"{A[k]:.2f}" if k == "xg" else f"{A[k]:.0f}"} for n, k in names]), hide_index=True, width="stretch")
+            st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {hn}": f"{H.get(k, 0):.2f}" if k == "xg" else f"{H.get(k, 0):.0f}",
+                                        f"✈️ {an}": f"{A.get(k, 0):.2f}" if k == "xg" else f"{A.get(k, 0):.0f}"} for n, k in names]),
+                         hide_index=True, width="stretch")
         radar_table(rows)
     panel()
 
@@ -888,7 +914,8 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
         if a.get("steam"):
             hot.append({"Maç": f"⚽ {a['kickoff']:%H:%M} {lbl}", "Hareket": a["steam"]})
             lbl = "🔥 " + lbl
-        m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}", "ko": e.get("date")}
+        m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}", "ko": e.get("date"),
+             "lam": a["lam"], "share": (a.get("h1_share") or (None,))[0]}
         extra_m = coupons.special_markets(a["lam"], soccer.score_matrix(*a["lam"]), (a.get("h1_share") or (None,))[0])
         pool += coupons.candidates(m, a["recs"], extra_m, a["confidence"], "⚽", a.get("tstat_sel"))
     if with_nba:
@@ -923,9 +950,34 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
 
 
 def build_bundle(pool):
-    return {"top": coupons.top_picks(pool), "kombine": coupons.kombine(pool), "stat": coupons.stat_coupons(pool),
-            "props": coupons.prop_coupons(pool),
-            "system": [(m, coupons.system_coupon(pool, m)) for m in ("karma", "ozel", "surpriz")]}
+    """Kuponları öncelik sırasıyla kurar; bir maç için seçilen yöne ters seçim sonraki kuponlara giremez."""
+    reg = coupons.Consistency()
+    top = coupons.top_picks(pool)
+    reg.add(top)
+    kom = coupons.kombine(pool, reg)
+    for _, _, k in kom:
+        reg.add(k["secimler"])
+    stat = coupons.stat_coupons(pool, reg=reg)
+    for _, k in stat:
+        reg.add(k["secimler"])
+    props = coupons.prop_coupons(pool, reg)
+    for _, _, k in props:
+        reg.add(k["secimler"])
+    system = []
+    for m in ("karma", "ozel", "surpriz"):
+        sc = coupons.system_coupon(reg.filter(pool), m)
+        if sc:
+            reg.add(sc["secimler"])
+        system.append((m, sc))
+    scen = {}
+    for mid, sels in reg.chosen.items():
+        c0 = sels[0]
+        if c0["Spor"] == "⚽" and c0.get("lam"):
+            sc_ = coupons.scenario(c0["lam"], soccer.market_probs(soccer.score_matrix(*c0["lam"])))
+            scen[mid] = {"Maç": f"{c0['Saat']} {c0['Maç']}", "Senaryo": sc_["text"], "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
+        else:
+            scen[mid] = {"Maç": f"{c0['Spor']} {c0['Saat']} {c0['Maç']}", "Senaryo": "", "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
+    return {"top": top, "kombine": kom, "stat": stat, "props": props, "system": system, "scen": list(scen.values())}
 
 
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
@@ -990,6 +1042,11 @@ def system_box(mode, sc, unit, graded=None):
 
 def show_bundle(b, unit, results_map=None):
     R = results_map
+    if b.get("scen") and R is None:
+        with st.expander("🧭 Maç senaryoları — her maç için tüm kuponlardaki seçimler aynı yönde", expanded=False):
+            st.dataframe(green(pd.DataFrame(b["scen"]), ("Kuponlardaki seçimler",)), hide_index=True, width="stretch")
+            st.caption("Bir maç için bir kuponda seçilen yöne (ör. az gollü) ters bir seçim (ör. iki yarı da 1.5 üst) başka bir kupona "
+                       "alınmaz. Böylece aynı maçta kendi kendinizle çelişen bahis oynamazsınız.")
     st.markdown("#### Tekli değer bahisleri (ana öneri)")
     if b["top"]:
         rows = []
@@ -1246,6 +1303,19 @@ değer bu referansa karşı aranır.
 **📒 Defterim (kalıcı kayıt için):** github.com → profil → Settings → Developer settings → Personal access tokens →
 Tokens (classic) → Generate new token (classic). Yalnız **gist** kutusunu işaretleyin, süreyi "No expiration" seçin.
 Oluşan anahtarı Streamlit'te Secrets'a `GITHUB_TOKEN = "ghp_..."` olarak ekleyin. Defter hesabınızda gizli bir gist olarak tutulur.
+
+**Tutarlılık:** Her maç için gol dağılımı ilk/ikinci yarı ve ev/deplasman olarak modellenir. İki seçimin birlikte tutma
+olasılığı, bağımsız olsalardı beklenenden belirgin düşükse seçimler birbirine terstir (ör. "3.5 Alt" ile "iki yarı da 1.5 Üst").
+Kuponlar öncelik sırasıyla kurulur (tekli → kombine → istatistik → oyuncu → sistem); bir maç için seçilen yöne ters seçim
+sonraki kuponlara alınmaz. Maç önü tablosunda "Senaryo" sütunu her bahsin maçın model senaryosuyla uyumunu gösterir.
+
+**Profesyonel etkenler:** fikstür yoğunluğu (son 10 günde 3+ maç), derbi etkisi (daha az gol, daha çok kart, daha az
+öngörülebilirlik), sezon başı belirsizliği ve Avrupa kupalarında piyasaya daha çok güvenme, her ligin gerçek beraberlik
+eğilimine göre düşük skor düzeltmesi, maç içinde dakikaya göre değişen gol hızı (son 15 dakika en gollü).
+
+**Canlı xG:** Sofascore verisi alınabilirse gerçek xG, büyük pozisyon, ceza sahası şutu ve dokunuşu baskı ve gol
+beklentisine katılır; "xG'ye göre şanssız takım" ve "net pozisyon serisi" uyarıları verilir. Alınamazsa ESPN verisinden
+tahmini xG kullanılır; kaynak ekranda yazar.
 
 **Dürüst sınırlar:** Hiçbir model sonucu garanti etmez; değer ancak çok sayıda bahiste ortaya çıkar. Piyasa genelde
 çok isabetlidir; model ondan çok ayrışıyorsa çoğu zaman piyasa haklıdır. ESPN futbolda sakatlık listesi vermez.
