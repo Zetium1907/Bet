@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v14"
+__version__ = "v15"
 
 import math
 import re
@@ -672,8 +672,37 @@ def live_state(summary):
             stats[side]["xg"] = sum(x for _, x in v)
             stats[side]["big"] = float(sum(1 for _, x in v if 0.3 <= x < 0.7))
             stats[side]["inside"] = float(sum(1 for _, x in v if x >= 0.06))
+    try:
+        fouls_by, booked, last_card = player_discipline(summary, T)
+    except Exception:
+        fouls_by, booked, last_card = {}, set(), None
     sc = (int(_float(T.get("home", {}).get("score"), 0)), int(_float(T.get("away", {}).get("score"), 0)))
-    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock, "has_xg": has, "src": src}
+    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock, "has_xg": has, "src": src,
+            "fouls_by": fouls_by, "booked": booked, "last_card": last_card}
+
+
+def _cmin(c):
+    v = [int(x) for x in re.findall(r"\d+", ((c.get("time") or {}).get("displayValue") or "0"))] or [0]
+    return sum(v[:2])
+
+
+def player_discipline(summary, T):
+    """Anlatımdan oyuncu bazında faul (dakikalarıyla) ve kart görenler. → ({oyuncu: (taraf, [dk])}, {kart görenler}, son kart dk)"""
+    names = {s: (T.get(s) or {}).get("name") or "" for s in ("home", "away")}
+    fouls, booked, last = {}, set(), None
+    for c in (summary or {}).get("commentary") or []:
+        t = c.get("text") or ""
+        m = re.match(r"Foul by (.+?) \(([^()]+)\)", t)
+        if m:
+            side = _side_of(m.group(2), names)
+            if side:
+                fouls.setdefault(m.group(1), (side, []))[1].append(_cmin(c))
+            continue
+        m = re.match(r"(.+?) \(([^()]+)\) is shown the (yellow|red) card", t)
+        if m:
+            booked.add(m.group(1))
+            last = max(last or 0, _cmin(c))
+    return fouls, booked, last
 
 
 def refine_proxy(state):
@@ -724,6 +753,71 @@ def _pcdf(k, mu):
     return sum(math.exp(-mu) * mu**i / math.factorial(i) for i in range(k + 1))
 
 
+def backfill(summary, s):
+    """Uygulama maç ortasında açılınca geçmiş boş kalmasın: anlatımdaki dakikalı olaylardan geriye dönük ölçümler kurar.
+    Değerler mevcut resmi toplamlara ölçeklenir, böylece sonraki gerçek ölçümlerle farklar tutarlı olur."""
+    m = s["minute"]
+    if m < 10:
+        return []
+    T = s["teams"]
+    names = {x: (T.get(x) or {}).get("name") or "" for x in ("home", "away")}
+    ev = {"home": [], "away": []}
+    for c in (summary or {}).get("commentary") or []:
+        t = c.get("text") or ""
+        mm = _cmin(c)
+        k = None
+        if t.startswith("Corner,"):
+            side = _side_of(t[7:].split(".")[0], names)
+            k = "corners"
+        else:
+            g = re.search(r"\(([^()]+)\)", t)
+            side = _side_of(g.group(1), names) if g else None
+            if t.startswith("Foul by"):
+                k = "fouls"
+            elif t.startswith(("Attempt", "Goal!")) or " hits the " in t:
+                k = "shot"
+        if k and side:
+            ev[side].append((mm, k, _shot_xg(t) if k == "shot" else 0, t))
+    if not ev["home"] and not ev["away"]:
+        return []
+    snaps = []
+    for t_ in range(max(1, m - 20), m, 2):
+        snap = {"m": t_, "g": list(s["score"])}
+        for side, key in (("home", "h"), ("away", "a")):
+            cur = s["stats"][side]
+            evs = ev[side]
+            def frac(pred):
+                tot = sum(1 for e in evs if pred(e))
+                return (sum(1 for e in evs if pred(e) and e[0] <= t_) / tot) if tot else t_ / max(1, m)
+            fs = frac(lambda e: e[1] == "shot")
+            v = {k: cur.get(k, 0) * t_ / max(1, m) for k in KEYS}
+            v.update({k: cur.get(k, 0) * fs for k in ("total", "on", "blocked", "xg", "big", "inside")})
+            v["corners"] = cur.get("corners", 0) * frac(lambda e: e[1] == "corners")
+            v["fouls"] = cur.get("fouls", 0) * frac(lambda e: e[1] == "fouls")
+            for k in ("yc", "rc"):
+                v[k] = cur.get(k, 0)
+            snap[key] = v
+        snaps.append(snap)
+    return snaps
+
+
+def _window(hist, end, length):
+    """hist[end] anına kadar son `length` dakikalık fark. Yeterli geçmiş yoksa None."""
+    cur = hist[end]
+    ref = next((x for x in reversed(hist[:end]) if x["m"] <= cur["m"] - length), None)
+    if ref is None:
+        return None
+    span = max(1, cur["m"] - ref["m"])
+    dH = {k: cur["h"].get(k, 0) - ref["h"].get(k, 0) for k in KEYS}
+    dA = {k: cur["a"].get(k, 0) - ref["a"].get(k, 0) for k in KEYS}
+    return dH, dA, span
+
+
+def _share(dH, dA):
+    ph, pa = pressure(dH), pressure(dA)
+    return ph / (ph + pa) if ph + pa > 0 else 0.5
+
+
 def live_analyze(s, hist, pre_lam=None, live_books=None):
     m, short = s["minute"], s["short"]
     H, A = s["stats"]["home"], s["stats"]["away"]
@@ -733,7 +827,7 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
     rem = 50 if short == "HT" else max(2, 95 - m)
     pre = pre_lam or (1.40, 1.15)
 
-    ref = next((x for x in reversed(hist[:-1]) if x["m"] <= m - 8), None) if hist else None
+    ref = next((x for x in reversed(hist[:-1]) if x["m"] <= m - 10), None) if hist else None
     if ref is None and hist and len(hist) > 1 and m - hist[0]["m"] >= 3:
         ref = hist[0]
     if ref:
@@ -790,9 +884,24 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
     lead, ls = (hn, share) if share >= 0.5 else (an, 1 - share)
     dl = dH if share >= 0.5 else dA
     pn_lead = pnext if lead == hn else 1 - pnext
-    if short != "HT" and ls >= 0.68 and inten >= 1.2 and p15 >= 0.33 and m < 88:
-        alert(f"press-{lead}", "high" if p15 >= 0.45 else "mid", f"Gol baskısı: {lead}",
-              f"{window} baskının %{ls * 100:.0f}'i {lead}'da. Sonraki {win} dk gol olasılığı %{p15 * 100:.0f}; golü {lead} atar %{pn_lead * 100:.0f}.")
+    # Gol baskısı: tek pozisyon baskı değildir. En az 8 dk'lık pencere, pencerede en az 4 şut/korner ve 1 isabet ya da net
+    # pozisyon, ve aynı takımın üstünlüğü ~3 dk önceki ölçümde de sürüyor olmalı.
+    sustained = False
+    if ref and span >= 8 and short != "HT" and m < 88:
+        cnt = dl["total"] + dl["corners"]
+        qual = dl["on"] + dl.get("big", 0)
+        prev_i = next((i for i in range(len(hist) - 2, -1, -1) if hist[i]["m"] <= m - 3), None)
+        prev_ok = False
+        if prev_i is not None:
+            w_ = _window(hist, prev_i, 8)
+            if w_:
+                sp = _share(w_[0], w_[1])
+                prev_ok = (sp if lead == hn else 1 - sp) >= 0.62
+        sustained = ls >= 0.68 and cnt >= 4 and qual >= 1 and prev_ok and inten >= 1.0
+    if sustained and p15 >= 0.30:
+        alert(f"press-{lead}-{gh}{ga}", "high" if p15 >= 0.45 else "mid", f"Gol baskısı: {lead}",
+              f"{window}: {dl['total']:.0f} şut ({dl['on']:.0f} isabet), {dl['corners']:.0f} korner; baskının %{ls * 100:.0f}'i {lead}'da "
+              f"ve en az 3 dk'dır sürüyor. Sonraki {win} dk gol olasılığı %{p15 * 100:.0f}; golü {lead} atar %{pn_lead * 100:.0f}.")
     # Korner uyarıları yalnız korner üreten bir maç DURUMU varsa: rakip 10 kişi, geride kalan favori, son dakika yüklenmesi,
     # skoru koruyan takımın kapanması. Her biri takıma özel 10 dk ve maç sonu korner beklentisiyle verilir.
     if short != "HT" and m < 88:
@@ -852,8 +961,43 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
         alert("xg-nil", "mid", "Golsüz ama pozisyon çok", f"{'xG' if real else 'Tahmini xG'} {H['xg'] + A['xg']:.2f}, skor 0-0. Kalan sürede gol %{prest * 100:.0f}.")
     if m >= 78 and diff == 0 and inten >= 1.1 and short != "HT":
         alert(f"late-{gh}", "mid", "Son dakika golü potansiyeli", f"Beraberlik, tempo yüksek. Kalan {rem} dk'da gol %{prest * 100:.0f}.")
-    if m >= 15 and (fouls10 >= 6 or (cards >= 2 and cards / el * 95 >= 6)):
-        alert(f"cards-{int(cards)}", "low", "Kart riski yükseliyor", f"{window}: 10 dk'da {fouls10:.1f} faul, {cards:.0f} kart. Maç sonu ~{exp_k:.1f} kart.")
+    # Kart uyarıları: kart olduktan sonra "kart arttı" demek bilgi değildir. Kart ÖNCESİ işaretlere bakılır.
+    lc = s.get("last_card")
+    fresh_card = lc is not None and m - lc < 4
+    if ref and span >= 8 and short != "HT" and m >= 15 and m < 88:
+        # 1) Bir takım sürekli faul yapıyor, kart çıkmıyor: hakemin toleransı sınırda
+        for side, nm, d_ in (("home", hn, dH), ("away", an, dA)):
+            f15 = d_["fouls"] * 15 / span
+            if f15 >= 5 and d_["yc"] + d_["rc"] == 0 and not fresh_card:
+                alert(f"tol-{side}-{int(m // 15)}", "mid", f"Hakemin sabrı tükeniyor: {nm}",
+                      f"{window} {nm} {d_['fouls']:.0f} faul yaptı, kart görmedi. Faul seri devam ederse ilk kart {nm}'a yakın. "
+                      f"Bakılacak pazar: {nm} kart / sıradaki kart. Maç sonu ~{exp_k:.1f} kart.")
+    if short != "HT" and 15 <= m < 88:
+        # 2) Oyuncu bazında faul birikimi → TAKIM kartı (canlıda oyuncu bahsi önerilmez)
+        risky = {"home": [], "away": []}
+        for pl, (side, mins) in (s.get("fouls_by") or {}).items():
+            mins = [x for x in mins if x <= m]
+            if pl in (s.get("booked") or set()) or not mins:
+                continue
+            if len(mins) >= 3 or sum(1 for x in mins if x >= m - 15) >= 2:
+                risky[side].append(f"{pl} ({len(mins)} faul)")
+        for side, nm in (("home", hn), ("away", an)):
+            if risky[side]:
+                alert(f"plf-{side}-{len(risky[side])}-{int(m // 20)}", "mid" if len(risky[side]) >= 2 else "low", f"Kart adayı oyuncular: {nm}",
+                      f"Sarı görmeden faul biriktirenler: {', '.join(risky[side][:3])}. Hakem bir sonraki müdahalede kart çıkarabilir. "
+                      f"Bakılacak pazar: {nm} kart görür / sıradaki kart {nm}.")
+    if short != "HT" and 70 <= m < 88 and abs(diff) == 1:
+        # 3) Geride olan yükleniyor, önde olan kontra/zaman geçirme faulü yapıyor
+        tr_share = share if diff < 0 else 1 - share
+        leader = hn if diff > 0 else an
+        if tr_share >= 0.62:
+            alert(f"late-cards-{gh}{ga}", "mid", f"Son dakika kart riski: {leader}",
+                  f"Skor {gh}-{ga}. Geride olan takım risk alıyor, {leader} geriye yaslandı: kontra kesme ve zaman geçirme "
+                  f"kartları bu dönemde artar. Kalan sürede ~{max(0.0, exp_k - cards):.1f} kart bekleniyor.")
+    if cards >= 3 and m <= 60 and fouls10 >= 4.5 and ref and not fresh_card:
+        # 4) Erken sertleşen maç
+        alert(f"heated-{int(cards)}", "low", "Maç sertleşti",
+              f"{m}. dakikada {cards:.0f} kart, faul temposu yüksek ({fouls10:.1f}/10 dk). Hakem kontrolü sıkılaştırır; maç sonu ~{exp_k:.1f} kart.")
     for bk in live_books or []:
         b = bk.get("live") or {}
         b["bm"] = bk.get("bm")
