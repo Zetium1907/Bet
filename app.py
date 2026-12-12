@@ -17,9 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v12"
-REQUIRED = {"espn": "v11", "soccer": "v11", "nba": "v11", "coupons": "v12", "results": "v11", "extra": "v12", "ledger": "v11",
-            "sofa": "v11"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v13"
+REQUIRED = {"espn": "v11", "soccer": "v13", "nba": "v11", "coupons": "v13", "results": "v11", "extra": "v12", "ledger": "v11"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -46,7 +45,6 @@ _check_versions()
 import espn  # noqa: E402  (önce sürüm kontrolü)
 import nba  # noqa: E402
 import soccer  # noqa: E402
-import sofa  # noqa: E402
 import coupons  # noqa: E402
 import results  # noqa: E402
 import ledger  # noqa: E402
@@ -360,6 +358,19 @@ def c_soccer_analysis(ev, mw, key, nonce):
     return soccer_analysis_raw(ev, mw, key)
 
 
+def _drop_in_squad(lst, S, side):
+    """Kadro açıklandıysa maç kadrosunda (ilk 11 ya da yedek) olan oyuncu eksik sayılmaz."""
+    squad = [((p.get("athlete") or {}).get("displayName") or "") for r in (S or {}).get("rosters") or [] if r.get("homeAway") == side
+             for p in r.get("roster") or []]
+    if len(squad) < 11:
+        return lst
+    toks = [soccer._tok(n) for n in squad]
+    def inside(name):
+        t = soccer._tok(name)
+        return any(t and (t <= x or x <= t or len(t & x) >= 2) for x in toks)
+    return [x for x in lst if not inside(x["Oyuncu"])]
+
+
 def soccer_analysis_raw(ev, mw, key):
     lg, eid = ev["_lg"], ev["id"]
     S = espn.soccer_summary(lg, eid, ttl=120)
@@ -406,7 +417,8 @@ def soccer_analysis_raw(ev, mw, key):
         xg = None
     try:
         tm = extra.tm_injuries(lg)
-        absn = tuple(extra.absences(lg, T[s_], extra.roster(lg, T[s_]["id"]), tm, (past[s_] or [None])[0]) for s_ in ("home", "away"))
+        absn = tuple(_drop_in_squad(extra.absences(lg, T[s_], extra.roster(lg, T[s_]["id"]), tm, (past[s_] or [None])[0]), S, s_)
+                     for s_ in ("home", "away"))
     except Exception:
         absn = None
     try:
@@ -457,6 +469,14 @@ def _hot(e):
     return r
 
 
+def pick(label, ids, fmt, key):
+    """Telefonda klavye açmayan maç seçici: kaydırılabilir liste (açılır kutu yazı alanı açıyordu)."""
+    if ss.get(key) not in ids:
+        ss[key] = ids[0]
+    with st.container(height=min(64 + 44 * len(ids), 260), border=True):
+        return st.radio(label, ids, key=key, format_func=fmt, label_visibility="collapsed")
+
+
 def soccer_label(e):
     st_ = (e.get("status") or {}).get("type") or {}
     c = e["competitions"][0]
@@ -478,7 +498,8 @@ def soccer_pre():
         st.info("Bu tarihte seçili liglerde başlamamış maç yok. Başlamış maçlar için 🔴 Canlı sekmesine bakın.")
         return
     ids = [e["id"] for e in evs]
-    eid = st.selectbox("Maç", ids, format_func=lambda i: soccer_label(next(e for e in evs if e["id"] == i)))
+    byid = {e["id"]: e for e in evs}
+    eid = pick("Maç", ids, lambda i: soccer_label(byid[i]), "pre_sel_s")
     ev = next(e for e in evs if e["id"] == eid)
     c = st.columns(2)
     if c[0].button("Yenile (oran / kadro)", width="stretch"):
@@ -588,12 +609,16 @@ def show_soccer(a):
         for i, (side, team) in enumerate((("home", H), ("away", A))):
             with cols[i]:
                 st.markdown(f"**{'🏠' if side == 'home' else '✈️'} {html.escape(team['name'])}**")
-                lst = ab[i]
-                if lst:
-                    st.dataframe(pd.DataFrame([{k: x[k] for k in ("Oyuncu", "Durum", "Neden", "Dönüş", "Mevki", "G+A")} for x in lst]),
+                miss = [x for x in ab[i] if not x.get("uyari")]
+                risk = [x for x in ab[i] if x.get("uyari")]
+                if miss:
+                    st.dataframe(pd.DataFrame([{k: x[k] for k in ("Oyuncu", "Durum", "Neden", "Dönüş", "Mevki", "G+A")} for x in miss]),
                                  hide_index=True, width="stretch")
                 else:
                     st.write("Bildirilen eksik yok.")
+                if risk:
+                    st.caption("🟨 Kart sınırında (bu maçta oynayabilir, bir sarı kartta sonraki maç cezalı): "
+                               + ", ".join(html.escape(x["Oyuncu"]) for x in risk))
     else:
         st.caption("Sakat/cezalı bilgisi alınamadı.")
     rf = a.get("ref")
@@ -645,8 +670,6 @@ def soccer_live_tab():
     c = st.columns(2)
     track = c[0].toggle("Takibi başlat", value=True, help=f"Her {interval} sn'de tüm canlı maçlar güncellenir.")
     auto = c[1].toggle("🎯 Uyarı gelen maça otomatik geç", value=True, key="auto_s")
-    use_sofa = st.toggle("Sofascore canlı verisi (gerçek xG, büyük pozisyon)", value=True, key="sofa",
-                         help="Sofascore sunucuları engellerse ESPN verisi ve tahmini xG kullanılır.")
     ss.setdefault("pre_lam", {})
 
     @st.fragment(run_every=interval if track else None)
@@ -664,11 +687,6 @@ def soccer_live_tab():
             if not S:
                 continue
             s = soccer.live_state(S)
-            if use_sofa:
-                try:
-                    s = soccer.refine_proxy(sofa.enrich(s, e.get("date")))
-                except Exception:
-                    pass
             h = ss.hist.setdefault(f"s{e['id']}", [])
             soccer.update_history(h, s)
             books = espn.espn_odds_list(S)
@@ -697,7 +715,7 @@ def soccer_live_tab():
             st.toast(f"🎯 {jump[1]} açıldı: {jump[2]}", icon="🎯")
         if ss.get("live_sel_s") not in ids:
             ss.live_sel_s = ids[0]
-        eid = st.selectbox("Canlı maç", ids, key="live_sel_s", format_func=lambda i: soccer_label(byid[i]))
+        eid = pick("Canlı maç", ids, lambda i: soccer_label(byid[i]), "live_sel_s")
         ev = byid[eid]
         if eid not in ss.pre_lam:
             try:
@@ -714,9 +732,9 @@ def soccer_live_tab():
                                f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}",
                                s["teams"]["home"].get("logo"), s["teams"]["away"].get("logo")), unsafe_allow_html=True)
         st.markdown(f"<span class='chip'>Canlı veri: {html.escape(r['src'])}</span>"
-                    f"<span class='chip'>{'xG (gerçek)' if r['real_xg'] else 'xG (tahmini)'}: 🏠 {r['xg'][0]:.2f} – {r['xg'][1]:.2f} ✈️</span>"
-                    + (f"<span class='chip'>Büyük pozisyon: {r['big'][0]:.0f} – {r['big'][1]:.0f}</span>" if sum(r["big"]) else "")
-                    + (f"<span class='chip'>Sofascore: {html.escape(sofa.STATUS['durum'])}</span>" if use_sofa and r["src"] != "Sofascore" else ""),
+                    f"<span class='chip'>{'xG (şut konumundan)' if r['real_xg'] else 'xG (kaba tahmin)'}: 🏠 {r['xg'][0]:.2f} – {r['xg'][1]:.2f} ✈️</span>"
+                    + (f"<span class='chip'>Net pozisyon: {r['big'][0]:.0f} – {r['big'][1]:.0f}</span>" if sum(r["big"]) else "")
+                    ,
                     unsafe_allow_html=True)
         kpis([("15 dk içinde gol", pct(r["p15"])), ("Kalan sürede gol", pct(r["prest"])), ("2+ gol daha", pct(r["p2"])),
               (f"Sonraki gol · 🏠 {hn}", pct(r["pnext"])), ("10 dk'da korner", pct(r["pc10"])), ("Korner (maç sonu)", f"{r['exp_c']:.1f}"),
@@ -725,7 +743,7 @@ def soccer_live_tab():
         st.progress(min(1.0, max(0.0, r["share"])))
         render_feed(f"s{eid}")
         H, A = s["stats"]["home"], s["stats"]["away"]
-        names = [("xG" if r["real_xg"] else "Tahmini xG", "xg"), ("Büyük pozisyon", "big"), ("İsabetli şut", "on"), ("Toplam şut", "total"),
+        names = [("xG" if r["real_xg"] else "Tahmini xG", "xg"), ("Net pozisyon", "big"), ("İsabetli şut", "on"), ("Toplam şut", "total"),
                  ("Ceza sahası şutu", "inside"), ("Ceza sahasında topla buluşma", "touch"), ("Bloklanan şut", "blocked"), ("Korner", "corners"),
                  ("Orta", "crosses"), ("Topla oynama %", "poss"), ("Faul", "fouls"), ("Sarı kart", "yc"), ("Kırmızı kart", "rc")]
         names = [(n, k) for n, k in names if k in ("xg", "on", "total", "corners", "poss", "fouls", "yc", "rc") or H.get(k) or A.get(k)]
@@ -790,7 +808,8 @@ def nba_pre():
     if not evs:
         st.info("Bu tarihte (TR saatiyle) NBA maçı yok. NBA maçları genelde gece 02:00–06:00 arası oynanır; bir sonraki günü deneyin.")
         return
-    eid = st.selectbox("Maç", [e["id"] for e in evs], format_func=lambda i: nba_label(next(e for e in evs if e["id"] == i)))
+    nb = {e["id"]: e for e in evs}
+    eid = pick("Maç", list(nb), lambda i: nba_label(nb[i]), "pre_sel_n")
     ev = next(e for e in evs if e["id"] == eid)
     if st.button("Yenile (oran / sakatlık)"):
         ss[f"n{eid}"] = ss.get(f"n{eid}", 0) + 1
@@ -910,7 +929,7 @@ def nba_live_tab():
             st.toast(f"🎯 {jump[1]} açıldı: {jump[2]}", icon="🎯")
         if ss.get("live_sel_n") not in ids:
             ss.live_sel_n = ids[0]
-        eid = st.selectbox("Canlı maç", ids, key="live_sel_n", format_func=lambda i: nba_label(byid[i]))
+        eid = pick("Canlı maç", ids, lambda i: nba_label(byid[i]), "live_sel_n")
         if eid not in ss.pre_g:
             try:
                 ss.pre_g[eid] = c_nba_analysis(byid[eid], market_w, odds_key, 0)["g"]
@@ -1370,9 +1389,13 @@ sonraki kuponlara alınmaz. Maç önü tablosunda "Senaryo" sütunu her bahsin m
 öngörülebilirlik), sezon başı belirsizliği ve Avrupa kupalarında piyasaya daha çok güvenme, her ligin gerçek beraberlik
 eğilimine göre düşük skor düzeltmesi, maç içinde dakikaya göre değişen gol hızı (son 15 dakika en gollü).
 
-**Canlı xG:** Sofascore verisi alınabilirse gerçek xG, büyük pozisyon, ceza sahası şutu ve dokunuşu baskı ve gol
-beklentisine katılır; "xG'ye göre şanssız takım" ve "net pozisyon serisi" uyarıları verilir. Alınamazsa ESPN verisinden
-tahmini xG kullanılır; kaynak ekranda yazar.
+**Canlı xG:** ESPN'in dakika dakika anlatımındaki her şutun yerinden (penaltı, altı pas, ceza sahası ortası, kenarı,
+ceza sahası dışı, kafa, hızlı hücum) xG hesaplanır; net pozisyonlar ayrıca sayılır. Anlatım yoksa şut sayılarından kaba
+tahmin kullanılır; kaynak ekranda yazar.
+
+**Korner uyarıları** yalnız korner üreten bir maç durumu varsa verilir: rakip 10 kişi kaldıysa, maç önü favorisi geride ya
+da berabereyse ve oyunu domine ediyorsa, son 20 dakikada geride olan takım yükleniyorsa, berabere skorda tek yönlü baskı
+varsa. Uyarı takıma özel 15 dk ve maç sonu korner beklentisini verir.
 
 **Dürüst sınırlar:** Hiçbir model sonucu garanti etmez; değer ancak çok sayıda bahiste ortaya çıkar. Piyasa genelde
 çok isabetlidir; model ondan çok ayrışıyorsa çoğu zaman piyasa haklıdır. ESPN futbolda sakatlık listesi vermez.
