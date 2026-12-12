@@ -54,15 +54,15 @@ def soccer_kod(key):
 
 
 def _base(match, sport):
-    return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport}
+    return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport, "ko": match.get("ko")}
 
 
-def candidates(match, recs, extra, conf, sport="⚽", tstat=None):
+def candidates(match, recs, extra, conf, sport="⚽", tstat=None, allow_asian=False):
     """Bir maçın tüm seçimleri: gerçek oranlı olanlar + özel/istatistik pazarları (tahmini oran)."""
     out = []
     for r in recs:
-        if "Asya" in r["Bahis"] or not r.get("Olasılık"):
-            continue  # iade ihtimali olan çizgiler kupona uygun değil
+        if not r.get("Olasılık") or ("Asya" in r["Bahis"] and not allow_asian):
+            continue  # iade/yarım sonuç ihtimali olan çizgiler kupona uygun değil (deftere eklenebilir)
         kod = r.get("kod") or soccer_kod(r["Bahis"])
         out.append({**_base(match, sport), "Bahis": r["Bahis"], "kod": kod, "p": r["Olasılık"], "Oran": r["En iyi oran"],
                     "Gerçek": True, "Site": r.get("Site"), "Değer": r["Olasılık"] * r["En iyi oran"] - 1,
