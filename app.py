@@ -17,22 +17,26 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v11"
+APP_VERSION = "v12"
+REQUIRED = {"espn": "v11", "soccer": "v11", "nba": "v11", "coupons": "v12", "results": "v11", "extra": "v12", "ledger": "v11",
+            "sofa": "v11"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
     """GitHub'a eksik/eski yüklenen dosyaları adıyla söyler (en sık hata kaynağı)."""
     import importlib
     old = []
-    for name in ("espn", "soccer", "nba", "coupons", "results", "extra", "ledger", "sofa"):
+    for name, need in REQUIRED.items():
         try:
             mod = importlib.import_module(name)
-            if getattr(mod, "__version__", None) != APP_VERSION:
+            if getattr(mod, "__version__", None) != need:
+                mod = importlib.reload(mod)  # GitHub'dan yeni dosya geldiyse bellekteki eskisini yenile
+            if getattr(mod, "__version__", None) != need:
                 old.append(f"{name}.py (eski: {getattr(mod, '__version__', 'v10 öncesi')})")
         except Exception as e:  # dosya hiç yok
             old.append(f"{name}.py (yok: {type(e).__name__})")
     if old:
-        st.error(f"Bazı dosyalar güncel değil. app.py {APP_VERSION}, ama şunlar eski ya da eksik: " + ", ".join(old)
+        st.error(f"Bazı dosyalar güncel değil (app.py {APP_VERSION}). Şunlar eski ya da eksik: " + ", ".join(old)
                  + ". Bu dosyaları son zip'ten GitHub'a yeniden yükleyin (Upload files → Commit changes).")
         st.stop()
 
@@ -135,7 +139,9 @@ with st.sidebar:
 st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · {len(SOCCER)} lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
             "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
 sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA"], default="⚽ Futbol", label_visibility="collapsed") or "⚽ Futbol"
-tab_day, tab_pre, tab_live, tab_book, tab_help = st.tabs(["⭐ Günün önerileri", "📋 Maç önü", "🔴 Canlı", "📒 Defterim", "ℹ️ Nasıl çalışır"])
+NAV = ["⭐ Öneriler", "📋 Maç önü", "🔴 Canlı", "📒 Defterim", "ℹ️ Nasıl"]
+# Yalnız seçili bölüm çalışır (sekmelerde her dokunuşta hepsi baştan hesaplanıyordu → yavaşlık)
+nav = st.segmented_control("Bölüm", NAV, default=NAV[0], key="nav", label_visibility="collapsed") or NAV[0]
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -198,35 +204,39 @@ def save_bets():
 
 
 def add_bet_ui(key, picks, title="➕ Oynadığım bahsi deftere ekle"):
-    """Önerilerden seçip oynadığınız oran ve tutarla deftere kaydeder."""
+    """Önerilerden seçip oynadığınız oran ve tutarla deftere kaydeder (form: yazarken sayfa yenilenmez)."""
     picks = [p for p in picks if p.get("kod")]
     if not picks:
         return
-    book()
     with st.expander(title):
-        i = st.selectbox("Bahis", range(len(picks)), key=f"bp{key}",
-                         format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}")
-        p = picks[i]
-        c = st.columns(2)
-        odd = c[0].number_input("Oynadığınız oran", min_value=1.01, value=float(round(p["Oran"], 2)), step=0.05, key=f"bo{key}{i}",
-                                help="Sitenizdeki oranı yazın; kâr/zarar buna göre hesaplanır.")
-        kel = kelly(p.get("p"), odd)
-        stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=float(round(kel or 10.0)), step=5.0, key=f"bs{key}{i}")
-        if st.button("Deftere ekle", key=f"bb{key}", type="primary"):
-            ss.bets.append(ledger.new_bet([p], odd, stake))
+        with st.form(f"bf{key}", clear_on_submit=False, border=False):
+            i = st.selectbox("Bahis", range(len(picks)), key=f"bp{key}",
+                             format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}")
+            c = st.columns(2)
+            odd = c[0].number_input("Oynadığınız oran (boş bırakırsanız önerilen oran)", min_value=0.0, value=0.0, step=0.05,
+                                    key=f"bo{key}", help="Sitenizdeki oranı yazın; kâr/zarar buna göre hesaplanır.")
+            stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=10.0, step=5.0, key=f"bs{key}")
+            ok = st.form_submit_button("Deftere ekle", type="primary", width="stretch")
+        if ok:
+            p = picks[i]
+            o = odd if odd and odd > 1.0 else float(p["Oran"])
+            book()
+            ss.bets.append(ledger.new_bet([p], o, stake))
             save_bets()
-            st.toast("Deftere eklendi. Maç bitince sonuç kendiliğinden işlenir.", icon="📒")
+            st.success(f"Eklendi: {p['Bahis']} @ {o:.2f}, {stake:.0f} TL. Maç bitince sonuç kendiliğinden işlenir.")
 
 
 def add_combo_ui(key, legs, odds):
-    book()
-    c = st.columns([1, 1, 1])
-    odd = c[0].number_input("Oran", min_value=1.01, value=float(round(odds, 2)), step=0.1, key=f"co{key}")
-    stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=10.0, step=5.0, key=f"cs{key}")
-    if c[2].button("Bu kuponu oynadım", key=f"cb{key}"):
+    with st.form(f"cf{key}", border=False):
+        c = st.columns([1, 1, 1])
+        odd = c[0].number_input("Oran", min_value=1.01, value=float(round(odds, 2)), step=0.1, key=f"co{key}")
+        stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=10.0, step=5.0, key=f"cs{key}")
+        ok = c[2].form_submit_button("Bu kuponu oynadım", width="stretch")
+    if ok:
+        book()
         ss.bets.append(ledger.new_bet(legs, odd, stake))
         save_bets()
-        st.toast("Kupon deftere eklendi.", icon="📒")
+        st.success("Kupon deftere eklendi.")
 
 
 def star_mark(name, stars_):
@@ -435,12 +445,24 @@ def soccer_analysis_raw(ev, mw, key):
     return res
 
 
+def _hot(e):
+    """Oran düşüşü kontrolü 5 dk bellekte (liste her çizildiğinde dosya okumamak için)."""
+    memo = ss.setdefault("_hot", {})
+    t = datetime.now(TZ).timestamp()
+    v = memo.get(e["id"])
+    if v and t - v[0] < 300:
+        return v[1]
+    r = bool(espn.steam(e["id"], espn.espn_odds_list(None, e)))
+    memo[e["id"]] = (t, r)
+    return r
+
+
 def soccer_label(e):
     st_ = (e.get("status") or {}).get("type") or {}
     c = e["competitions"][0]
     tm = {x.get("homeAway"): (x.get("team") or {}).get("displayName") for x in c.get("competitors") or []}
     tag = {"pre": "", "in": " · CANLI", "post": " · bitti"}.get(st_.get("state"), "")
-    hot = "🔥 " if espn.steam(e["id"], espn.espn_odds_list(None, e)) else ""
+    hot = "🔥 " if _hot(e) else ""
     return f"{hot}{espn.local_dt(e['date']):%H:%M} · {SOCCER.get(e['_lg'])} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️{tag}"
 
 
@@ -752,7 +774,7 @@ def nba_label(e):
     c = e["competitions"][0]
     tm = {x.get("homeAway"): (x.get("team") or {}).get("abbreviation") for x in c.get("competitors") or []}
     state = ((e.get("status") or {}).get("type") or {}).get("state")
-    hot = "🔥 " if espn.steam(e["id"], espn.espn_odds_list(None, e)) else ""
+    hot = "🔥 " if _hot(e) else ""
     return f"{hot}{espn.local_dt(e['date']):%d.%m %H:%M} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️" + {"in": " · CANLI", "post": " · bitti"}.get(state, "")
 
 
@@ -971,6 +993,16 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
     return pool, n, errs, hot
 
 
+@st.cache_data(ttl=600, show_spinner=False, max_entries=6)
+def c_day_bundle(day, lgs, mw, key, with_nba, with_props, bucket):
+    """Kupon paketi 5 dakikalık dilimlerde önbellekte; her dokunuşta yeniden kurulmaz."""
+    pool, n, errs, hot = c_day_pool(day, lgs, mw, key, with_nba, with_props)
+    now_ = datetime.now(TZ)
+    started = {c["mid"] for c in pool if c.get("ko") and espn.local_dt(c["ko"]) <= now_}
+    pool = [c for c in pool if c["mid"] not in started]
+    return (build_bundle(pool) if pool else None), n, errs, hot, len(started)
+
+
 def build_bundle(pool):
     """Kuponları öncelik sırasıyla kurar; bir maç için seçilen yöne ters seçim sonraki kuponlara giremez."""
     reg = coupons.Consistency()
@@ -1137,17 +1169,14 @@ def day_tab():
     if view.startswith("Bugün"):
         day = st.date_input("Gün", today, min_value=today, max_value=today + timedelta(days=7), format="DD.MM.YYYY", key="dd")
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
-            pool, n, errs, hot = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props)
+            b, n, errs, hot, started = c_day_bundle(day, tuple(leagues), market_w, odds_key, with_nba, with_props,
+                                                     int(datetime.now(TZ).timestamp() // 300))
         st.caption(f"{n} maç analiz edildi" + (f", {errs} maç verisi alınamadı" if errs else "") + ". 10 dk önbellekte tutulur.")
-        now_ = datetime.now(TZ)
-        started = {c["mid"] for c in pool if c.get("ko") and espn.local_dt(c["ko"]) <= now_}
-        pool = [c for c in pool if c["mid"] not in started]  # önbellekteyken başlamış maçlar çıkarılır
         if started:
-            st.caption(f"{len(started)} maç bu arada başladığı için önerilerden çıkarıldı.")
-        if not pool:
+            st.caption(f"{started} maç bu arada başladığı için önerilerden çıkarıldı.")
+        if b is None:
             st.info("Bu gün için başlamamış maç ya da oran bulunamadı.")
             return
-        b = build_bundle(pool)
         if results.save_snapshot(day, b):
             st.caption("Bu günün ilk kupon önerileri sonuç takibi için kaydedildi.")
         show_bundle(b, unit)
@@ -1278,21 +1307,21 @@ def book_tab():
 
 
 # ================================================================ sekmeler
-with tab_day:
+if nav == NAV[0]:
     day_tab()
-with tab_pre:
+elif nav == NAV[1]:
     if sport.startswith("⚽"):
         soccer_pre()
     else:
         nba_pre()
-with tab_live:
+elif nav == NAV[2]:
     if sport.startswith("⚽"):
         soccer_live_tab()
     else:
         nba_live_tab()
-with tab_book:
+elif nav == NAV[3]:
     book_tab()
-with tab_help:
+else:
     st.markdown("""
 **Veri:** ESPN'in herkese açık verisi (ücretsiz, anahtarsız, güncel sezon): fikstür, canlı istatistik, ilk 11, puan durumu,
 DraftKings ve bet365 oranları, NBA sakatlık listesi ve oyuncu maç kayıtları. İsteğe bağlı **The Odds API** anahtarı
