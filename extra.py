@@ -4,7 +4,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v12"
+__version__ = "v14"
 
 import json
 import math
@@ -487,7 +487,8 @@ def red_cards_last(summary_last, tid):
     """Son maçta kırmızı kart görenler (bir sonraki maçta cezalı olması muhtemel)."""
     out = []
     for e in (summary_last or {}).get("keyEvents") or []:
-        if "red" in ((e.get("type") or {}).get("type") or "") and str((e.get("team") or {}).get("id")) == tid:
+        import soccer
+        if soccer.is_red(e) and str((e.get("team") or {}).get("id")) == tid:
             for pp in e.get("participants") or []:
                 n = (pp.get("athlete") or {}).get("displayName")
                 if n:
