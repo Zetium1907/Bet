@@ -136,11 +136,15 @@ def settle_all(bets):
             continue
         elif all(s == "iade" for s in st):
             b["durum"] = "iade"
+        elif len(st) == 1 and st[0] in ("yarım kazanç", "yarım kayıp"):
+            b["durum"] = st[0]
         else:
             b["durum"] = True
-            # iade olan ayaklar oranı 1 sayılır
-            if any(s == "iade" for s in st):
-                b["oran"] = round(_prod(c["Oran"] if s is True else 1.0 for c, s in zip(b["legs"], st)) or b["oran"], 2)
+            # iade = oran 1, yarım kazanç/kayıp = Asya çizgisi kuralı; oynanan oran ayaklara orantılı dağıtılır
+            if any(s is not True for s in st):
+                scale = b["oran"] / (_prod(c["Oran"] for c in b["legs"]) or b["oran"])
+                eff = _prod(results.leg_factor(s, c["Oran"]) for c, s in zip(b["legs"], st)) or 0
+                b["oran_etkin"] = round(eff * scale, 3)
         if len(b["legs"]) == 1:
             cl = results.clv(b["legs"][0], R.get(b["legs"][0]["mid"]))
             b["clv"] = cl
@@ -150,7 +154,11 @@ def settle_all(bets):
 
 def ret(b):
     if b.get("durum") is True:
-        return b["tutar"] * b["oran"]
+        return b["tutar"] * b.get("oran_etkin", b["oran"])
+    if b.get("durum") == "yarım kazanç":
+        return b["tutar"] / 2 * b["oran"] + b["tutar"] / 2
+    if b.get("durum") == "yarım kayıp":
+        return b["tutar"] / 2
     if b.get("durum") == "iade":
         return b["tutar"]
     if b.get("durum") is False:
@@ -162,8 +170,8 @@ def summary(bets):
     done = [b for b in bets if b.get("durum") is not None]
     stake = sum(b["tutar"] for b in done)
     back = sum(ret(b) for b in done)
-    won = sum(1 for b in done if b["durum"] is True)
-    lost = sum(1 for b in done if b["durum"] is False)
+    won = sum(1 for b in done if b["durum"] in (True, "yarım kazanç"))
+    lost = sum(1 for b in done if b["durum"] in (False, "yarım kayıp"))
     clvs = [b["clv"] for b in done if b.get("clv") is not None]
     exp = sum(b["tutar"] * (b["p"] * b["oran"] - 1) for b in done if b.get("p"))
     return {"n": len(bets), "done": len(done), "open": len(bets) - len(done), "won": won, "lost": lost,
@@ -179,7 +187,8 @@ def to_csv(bets):
     for b in bets:
         r = ret(b)
         w.writerow([b["id"], b["t"], b["tür"], " | ".join(f"{c['Maç']}: {c['Bahis']}" for c in b["legs"]), b["oran"], b["tutar"],
-                    {True: "kazandı", False: "kaybetti", "iade": "iade", None: "bekliyor"}[b.get("durum")],
+                    {True: "kazandı", False: "kaybetti", "iade": "iade", None: "bekliyor", "yarım kazanç": "yarım kazanç",
+                     "yarım kayıp": "yarım kayıp"}[b.get("durum")],
                     "" if r is None else round(r, 2), "" if r is None else round(r - b["tutar"], 2), json.dumps(b, ensure_ascii=False)])
     return buf.getvalue().encode("utf-8-sig")
 
