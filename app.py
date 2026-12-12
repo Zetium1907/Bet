@@ -306,7 +306,9 @@ def _last_alert(key):
 def rec_table(recs, value_col=True):
     rows = []
     for r in recs:
-        rows.append({"Derece": stars(r["Yıldız"]), "Bahis": star_mark(r["Bahis"], r["Yıldız"]), "Oran": f"{r['En iyi oran']:.2f}",
+        single = r["Değer"] >= coupons.MIN_EDGE and r["Olasılık"] >= 0.30 and "Asya" not in r["Bahis"]
+        rows.append({"Derece": stars(r["Yıldız"]), "Bahis": star_mark(r["Bahis"], r["Yıldız"]), "Tekli öneri": "✅" if single else "",
+                     "Oran": f"{r['En iyi oran']:.2f}",
                      "Olasılık": pct(r["Olasılık"]), "Değer": f"{r['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(r["Olasılık"], r["En iyi oran"])),
                      "Adil oran": f"{r['Adil oran']:.2f}" if r.get("Adil oran") else "—", "Site": r["Site"]})
     return green(pd.DataFrame(rows))
@@ -467,7 +469,8 @@ def show_soccer(a):
 
     def od(k):
         o = a["odds"].get(k)
-        return f" · oran {o['best']:.2f}" if o else ""
+        alts = [v for bm, v in (o or {}).get("all", []) if "pinnacle" not in bm.lower()]
+        return f" · oran {max(alts):.2f}" if alts else ""
     st.markdown("#### Maç sonucu olasılıkları")
     kpis([(f"1 · 🏠 {H['name']} kazanır{od('1')}", pct(p["1"])), (f"X · Beraberlik{od('X')}", pct(p["X"])),
           (f"2 · ✈️ {A['name']} kazanır{od('2')}", pct(p["2"]))])
@@ -492,10 +495,11 @@ def show_soccer(a):
             st.write("Oranlarda belirgin değer yok. Bu maçı pas geçmek de bir karardır.")
         with st.expander("Tüm pazarlar"):
             st.dataframe(df, hide_index=True, width="stretch")
-        st.caption("⭐ = en değerli bahisler (4-5 yıldız). Olasılık = o bahsin tutma ihtimali. Değer = olasılık × oran − 1. "
+        st.caption("✅ Tekli öneri = Günün önerileri'ndeki kurala uyan (gerçek oran, değer ≥ %5) bahis. "
+                   "⭐ = en değerli bahisler (4-5 yıldız). Olasılık = o bahsin tutma ihtimali. Değer = olasılık × oran − 1. "
                    "Tutar = kasanıza göre kesirli Kelly (en fazla kasanın %3'ü). Tek maçta garanti değildir.")
         m_ = {"id": a["eid"], "lg": a["lg"], "label": f"{H['name']} – {A['name']}", "time": f"{a['kickoff']:%H:%M}"}
-        add_bet_ui(f"s{a['eid']}", coupons.candidates(m_, a["recs"], None, a["confidence"], "⚽", a.get("tstat_sel")))
+        add_bet_ui(f"s{a['eid']}", coupons.candidates(m_, a["recs"], None, a["confidence"], "⚽", a.get("tstat_sel"), allow_asian=True))
         if a.get("margins"):
             st.caption("Site marjı (1X2): " + " · ".join(f"{bm} %{m * 100:.1f}" for bm, m in a["margins"]) + " — düşük marj = daha adil oran.")
     else:
@@ -606,7 +610,13 @@ def soccer_live_tab():
             h = ss.hist.setdefault(f"s{e['id']}", [])
             soccer.update_history(h, s)
             books = espn.espn_odds_list(S)
-            r = soccer.live_analyze(s, h, ss.pre_lam.get(e["id"]), books)
+            if ss.pre_lam.get(e["id"]) is None and f"q{e['id']}" not in ss.pre_lam:
+                try:  # arka plandaki maçlar için maç önü oranlarından hızlı gol beklentisi
+                    ss.pre_lam[f"q{e['id']}"] = soccer.fit_market(soccer.fair_probs(soccer.build_odds(books)))
+                except Exception:
+                    ss.pre_lam[f"q{e['id']}"] = None
+            pre_ = ss.pre_lam.get(e["id"]) or ss.pre_lam.get(f"q{e['id']}")
+            r = soccer.live_analyze(s, h, pre_, books)
             states[e["id"]] = (s, r, books)
             nm = f"{s['teams']['home']['name']} – {s['teams']['away']['name']}"
             fresh = register_alerts(f"s{e['id']}", r["alerts"], nm)
@@ -636,7 +646,7 @@ def soccer_live_tab():
             st.warning("Bu maçın verisi alınamadı.")
             return
         s, _, books = states[eid]
-        r = soccer.live_analyze(s, ss.hist[f"s{eid}"], ss.pre_lam.get(eid), books)
+        r = soccer.live_analyze(s, ss.hist[f"s{eid}"], ss.pre_lam.get(eid) or ss.pre_lam.get(f"q{eid}"), books)
         hn, an = s["teams"]["home"]["name"], s["teams"]["away"]["name"]
         st.markdown(score_html(hn, an, r["score"][0], r["score"][1],
                                f"{html.escape(s['clock'] or '')} · {r['short']} · güncellendi {datetime.now(TZ):%H:%M:%S}",
@@ -878,7 +888,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
         if a.get("steam"):
             hot.append({"Maç": f"⚽ {a['kickoff']:%H:%M} {lbl}", "Hareket": a["steam"]})
             lbl = "🔥 " + lbl
-        m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}"}
+        m = {"id": e["id"], "lg": e["_lg"], "label": lbl, "time": f"{a['kickoff']:%H:%M}", "ko": e.get("date")}
         extra_m = coupons.special_markets(a["lam"], soccer.score_matrix(*a["lam"]), (a.get("h1_share") or (None,))[0])
         pool += coupons.candidates(m, a["recs"], extra_m, a["confidence"], "⚽", a.get("tstat_sel"))
     if with_nba:
@@ -905,7 +915,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             if stm:
                 hot.append({"Maç": f"🏀 {g['kickoff']:%H:%M} {lbl}", "Hareket": stm})
                 lbl = "🔥 " + lbl
-            m = {"id": e["id"], "lg": "nba", "label": lbl, "time": f"{g['kickoff']:%H:%M}"}
+            m = {"id": e["id"], "lg": "nba", "label": lbl, "time": f"{g['kickoff']:%H:%M}", "ko": e.get("date")}
             pool += coupons.candidates(m, g["recs"], None, 0.6, "🏀")
             if d:
                 pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2])
@@ -1050,6 +1060,11 @@ def day_tab():
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
             pool, n, errs, hot = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props)
         st.caption(f"{n} maç analiz edildi" + (f", {errs} maç verisi alınamadı" if errs else "") + ". 10 dk önbellekte tutulur.")
+        now_ = datetime.now(TZ)
+        started = {c["mid"] for c in pool if c.get("ko") and espn.local_dt(c["ko"]) <= now_}
+        pool = [c for c in pool if c["mid"] not in started]  # önbellekteyken başlamış maçlar çıkarılır
+        if started:
+            st.caption(f"{len(started)} maç bu arada başladığı için önerilerden çıkarıldı.")
         if not pool:
             st.info("Bu gün için başlamamış maç ya da oran bulunamadı.")
             return
@@ -1112,8 +1127,8 @@ def book_tab():
         st.warning((L.error + " " if L.error else "") + "Kayıtlar geçici: ücretsiz sunucu uyuyunca silinebilir. Kalıcı olması için "
                    "Secrets'a GITHUB_TOKEN ekleyin (Nasıl çalışır sekmesinde anlatılıyor) ya da düzenli olarak CSV indirin.")
     c = st.columns(2)
-    if c[0].button("Sonuçları güncelle", width="stretch") or not ss.get("settled_once"):
-        ss.settled_once = True
+    if c[0].button("Sonuçları güncelle", width="stretch") or datetime.now(TZ).timestamp() - ss.get("settled_ts", 0) > 600:
+        ss.settled_ts = datetime.now(TZ).timestamp()
         with st.spinner("Maç sonuçları kontrol ediliyor…"):
             if ledger.settle_all(bets):
                 save_bets()
@@ -1161,6 +1176,7 @@ def book_tab():
             c = st.columns(2)
             if c[0].button("Kaydet", type="primary", width="stretch"):
                 b["oran"], b["tutar"] = round(odd, 2), round(stake, 2)
+                b.pop("oran_etkin", None)
                 if res == "Otomatik":
                     b["elle"], b["durum"] = False, None
                 else:
@@ -1200,7 +1216,9 @@ DraftKings ve bet365 oranları, NBA sakatlık listesi ve oyuncu maç kayıtları
 **Futbol maç önü:** Sezon attığı/yediği gol (puan tablosu) → son 5 maç formu → aralarındaki maçlar → motivasyon
 (şampiyonluk, Avrupa, düşme hattı, hedefsizlik) → eleme turu → dinlenme süresi → ilk 11 değişikliği → hava durumu.
 Sonra oranlardan (marj silinerek) piyasanın gol beklentisi çıkarılır ve "Oranlara güven" ayarıyla harmanlanır.
-Her bahis için olasılık × en iyi oran − 1 = **değer**; yıldızlar değere ve güvene göre verilir. Asya gol çizgileri (2.25, 3.0 …) doğru hesaplanır.
+Her bahis için olasılık × en iyi oran − 1 = **değer**; yıldızlar değere ve güvene göre verilir. Asya gol çizgileri (2.25, 3.0 …)
+yarım kazanç / yarım kayıp / iade kurallarıyla hesaplanır ve sonuçlandırılır; kuponlara alınmaz, tekli olarak deftere eklenebilir.
+Pinnacle varsa ekrandaki olasılıklar da değer hesabıyla aynıdır (%75 Pinnacle + %25 model); "Oranlara güven" ayarı modelin kendi içindeki harmanı belirler.
 
 **Futbol canlı:** Son ~10 dakikadaki isabetli şut, şut, blok, korner ve ortalardan baskı endeksi. Uyarılar: gol baskısı,
 korner beklentisi, kırmızı kart, kazanamayan favori, düşük tempo (alt), golsüz ama pozisyon çok, son dakika, kart riski,
@@ -1219,7 +1237,7 @@ seçimler, kasanıza göre Kelly tutarıyla. Kombineler en fazla 2-3 maçtır ve
 Tahmini oranlı istatistik kuponları, yarı pazarları ve 10 maçlık sistemler ayrı "🎲 Eğlence" bölümündedir; uzun vadede
 kaybettirmesi beklenir. "Geçmiş sonuçlar" görünümü önerileri ✅ ❌ olarak değerlendirir, kâr/zarar ve CLV gösterir.
 
-**Model:** İlk 7 lig dışındaki kupalar hariç, ligin bütün sezon sonuçlarından rakip gücüne göre düzeltilmiş, son maçlara
+**Model:** Lig maçlarında (Avrupa kupaları hariç) ligin bütün sezon sonuçlarından rakip gücüne göre düzeltilmiş, son maçlara
 daha çok ağırlık veren bir güç modeli kurulur (her ligin kendi ev avantajıyla). Üstüne xG, eksik oyuncular, form,
 motivasyon, dinlenme, hava ve hakem eklenir. Korner/kart/şut beklentileri ve ilk yarı gol payı da sezon boyu veriden gelir.
 The Odds API anahtarı varsa **Pinnacle**'ın marjsız oranları "gerçek olasılık" referansı olarak %75 ağırlıkla kullanılır;
