@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v15"
 
 import hashlib
 import json
@@ -193,6 +193,15 @@ def nba_live():
 
 def nba_summary(eid, ttl=120, force=False):
     return get(f"{SITE}/basketball/nba/summary", {"event": eid}, ttl=ttl, force=force)
+
+
+def nba_injuries_all():
+    """ESPN lig geneli sakatlık raporu (maç özetinden daha sık güncellenir)."""
+    return get(f"{SITE}/basketball/nba/injuries", ttl=600)
+
+
+def nba_news():
+    return get(f"{SITE}/basketball/nba/news", {"limit": 100}, ttl=600)
 
 
 def nba_standings():
