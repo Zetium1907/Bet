@@ -19,7 +19,7 @@ from espn import CACHE, SITE, TZ, DataError, get, norm, pmap
 
 UNDERSTAT = {"eng.1": "EPL", "esp.1": "La_liga", "ita.1": "Serie_A", "ger.1": "Bundesliga", "fra.1": "Ligue_1"}
 TM = {"eng.1": ("premier-league", "GB1"), "esp.1": ("laliga", "ES1"), "ita.1": ("serie-a", "IT1"), "ger.1": ("bundesliga", "L1"),
-      "fra.1": ("ligue-1", "FR1"), "tur.1": ("super-lig", "TR1")}
+      "fra.1": ("ligue-1", "FR1"), "tur.1": ("super-lig", "TR1"), "ned.1": ("eredivisie", "NL1")}
 ALIAS = {"internazionale": "inter", "rasenballsport": "rb", "stade rennais": "rennes", "koln": "cologne", "fc koln": "cologne",
          "monchengladbach": "gladbach", "m gladbach": "gladbach", "wolverhampton wanderers": "wolverhampton",
          "paris saint germain": "psg", "paris sg": "psg", "olympique lyonnais": "lyon", "olympique marseille": "marseille",
@@ -530,3 +530,43 @@ def absence_factor(abs_list):
     att = 1 - min(0.20, 0.55 * share + 0.01 * sum(1 for a in miss if a["starter"]))
     opp = 1 + min(0.10, 0.03 * sum(1 for a in miss if a["def"]))
     return att, opp
+
+
+
+# ======================================================== lig beraberlik eğilimi (Dixon-Coles rho)
+def league_rho(lg):
+    """Ligin gerçek beraberlik oranına göre düşük skor düzeltmesi. Az veri varsa standart -0.06'ya çekilir."""
+    rows = [r for r in (league_scan(lg) or []) if r.get("hg") is not None]
+    if len(rows) < 40:
+        return None
+    import soccer
+    lh = sum(r["hg"] for r in rows) / len(rows)
+    la = sum(r["ag"] for r in rows) / len(rows)
+    obs = sum(1 for r in rows if r["hg"] == r["ag"]) / len(rows)
+
+    def draw(rho):
+        m = soccer.score_matrix(lh, la, 8, rho)
+        return sum(m[i][i] for i in range(len(m)))
+    best = min((abs(draw(r / 100) - obs), r / 100) for r in range(-20, 11, 1))[1]
+    w = len(rows) / (len(rows) + 150)
+    return {"rho": w * best + (1 - w) * -0.06, "draw": obs, "n": len(rows)}
+
+
+# ======================================================== derbi / rekabet maçları
+_D = [("galatasaray", "fenerbahce"), ("galatasaray", "besiktas"), ("fenerbahce", "besiktas"), ("fenerbahce", "trabzonspor"),
+      ("galatasaray", "trabzonspor"), ("real madrid", "atletico"), ("real madrid", "barcelona"), ("barcelona", "espanyol"),
+      ("sevilla", "betis"), ("athletic", "real sociedad"), ("inter|internazionale", "milan"), ("roma", "lazio"), ("juventus", "torino"),
+      ("juventus", "inter|internazionale"), ("genoa", "sampdoria"), ("napoli", "roma"), ("manchester united", "manchester city"),
+      ("liverpool", "everton"), ("arsenal", "tottenham"), ("liverpool", "manchester united"), ("chelsea", "tottenham"),
+      ("newcastle", "sunderland"), ("dortmund", "schalke"), ("bayern", "dortmund"), ("hamburg", "st pauli"),
+      ("koln|cologne", "gladbach|monchengladbach"), ("psg|paris saint germain", "marseille"), ("lyon", "saint etienne"),
+      ("nice", "monaco"), ("ajax", "feyenoord"), ("ajax", "psv"), ("feyenoord", "psv")]
+
+
+def _side(spec, k):
+    return any(set(alt.split()) <= k for alt in spec.split("|"))
+
+
+def is_derby(home, away):
+    kh, ka = _key(home), _key(away)
+    return any((_side(a, kh) and _side(b, ka)) or (_side(a, ka) and _side(b, kh)) for a, b in _D)
