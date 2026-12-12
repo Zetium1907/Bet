@@ -416,6 +416,8 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
         lam = tuple(math.exp(market_w * math.log(m) + (1 - market_w) * math.log(o)) for m, o in zip(lam_mkt, lam_model))
     mat = score_matrix(*lam)
     probs = market_probs(mat)
+    if sharp:  # gösterilen olasılıklar ile değer hesabı aynı olsun
+        probs = {k: (0.75 * sharp[k] + 0.25 * v if k in sharp else v) for k, v in probs.items()}
     p_model = market_probs(score_matrix(*lam_model))
 
     # 9) analiz güveni: bir bahsin tutma ihtimali DEĞİL, verinin sağlamlığı ----------
@@ -475,8 +477,6 @@ def rate(odds, probs, conf, dist=None, sharp=None):
             alt = max(others, key=lambda x: x[1])
             d = {**d, "best_bm": alt[0], "best": alt[1]}
         p = probs.get(k)
-        if p is not None and k in sharp:
-            p = 0.75 * sharp[k] + 0.25 * p
         fair_odd = 1 / p if p else None
         edge = p * d["best"] - 1 if p else None
         mm = re.fullmatch(r"([ÜA])(\d+(?:\.\d+)?)", k)
@@ -488,8 +488,9 @@ def rate(odds, probs, conf, dist=None, sharp=None):
         if conf < 0.45 or p < 0.25:
             stars = min(stars, 3)
         name = k if k in probs else f"{k} (Asya çizgisi)"
+        kod = (mm[1], float(mm[2])) if mm else (k,)
         recs.append({"Bahis": name, "Olasılık": p, "Adil oran": fair_odd, "En iyi oran": d["best"], "Site": d["best_bm"],
-                     "Değer": edge, "Yıldız": stars, "Ref": "Pinnacle" if k in sharp else "model",
+                     "Değer": edge, "Yıldız": stars, "Ref": "Pinnacle" if k in sharp else "model", "kod": kod,
                      "Risk": "Düşük" if p >= 0.65 else "Orta" if p >= 0.45 else "Yüksek" if p >= 0.25 else "Çok yüksek"})
     recs.sort(key=lambda r: (-r["Yıldız"], -r["Değer"]))
     return recs
