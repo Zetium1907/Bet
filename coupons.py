@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v13"
+__version__ = "v15"
 
 import math
 import re
@@ -99,6 +99,24 @@ MIN_EDGE = 0.05  # profesyonel eşik: değer en az %5
 
 def _real(c, min_edge=MIN_EDGE):
     return c["Gerçek"] and c.get("Tür") in ("ana", "prop") and c.get("Değer") is not None and c["Değer"] >= min_edge and c["p"] >= 0.30
+
+
+def must_play(pool, fit=None, n=3):
+    """💎 Israrla önerilen: en sıkı süzgeç. Gerçek oran, değer %6–25 (daha büyüğü çoğu zaman hatalı/eski orandır),
+    olasılık ≥ %45, analiz güveni yüksek, futbolda maç senaryosuyla uyumlu. Her maçtan en fazla bir seçim."""
+    best = {}
+    for x in pool:
+        if x.get("Tür") != "ana" or not _real(x, 0.06) or x["Değer"] > 0.25 or x["p"] < 0.45:
+            continue
+        g = x.get("Güven") or 0
+        if (x["Spor"] == "⚽" and g < 0.70) or (x["Spor"] == "🏀" and (g < 0.60 or x["Değer"] < 0.07)):
+            continue
+        if fit and x["Spor"] == "⚽" and fit(x) != "✓":
+            continue
+        sc = x["Değer"] * g * math.sqrt(x["p"])
+        if x["mid"] not in best or sc > best[x["mid"]][0]:
+            best[x["mid"]] = (sc, x)
+    return [x for _, x in sorted(best.values(), key=lambda t: -t[0])[:n]]
 
 
 def top_picks(pool, n=10):
