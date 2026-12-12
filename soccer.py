@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v13"
+__version__ = "v14"
 
 import math
 import re
@@ -603,6 +603,24 @@ def shots_from_commentary(summary, T):
     return out if seen else None
 
 
+_RED = re.compile(r"(^|-)red-card($|-)|second-yellow|yellow-red")
+
+
+def is_red(e):
+    """Yalnız gerçek kırmızı kart olayları. Eski kontrol 'red' harflerini arıyordu: 'penalty---scored'
+    (scoRED) gibi olaylar kırmızı kart sanılıyordu."""
+    t = ((e.get("type") or {}).get("type") or "").lower()
+    txt = ((e.get("type") or {}).get("text") or "").lower()
+    if "overturn" in t or "cancel" in t or "var" in t.split("-")[:1]:
+        return False
+    return bool(_RED.search(t)) or txt in ("red card", "second yellow card", "yellow red card")
+
+
+def red_overturned(e):
+    t = ((e.get("type") or {}).get("type") or "").lower()
+    return "red" in t.split("-") and ("overturn" in t or "cancel" in t)
+
+
 def live_state(summary):
     T, comp = teams(summary)
     st = comp.get("status") or {}
@@ -615,20 +633,31 @@ def live_state(summary):
     if short == "HT":
         minute = 45
     stats = {"home": {k: 0.0 for k in KEYS}, "away": {k: 0.0 for k in KEYS}}
+    box_rc = set()
     for t in ((summary or {}).get("boxscore") or {}).get("teams") or []:
         side = t.get("homeAway") or ("home" if str((t.get("team") or {}).get("id")) == T.get("home", {}).get("id") else "away")
         for s in t.get("statistics") or []:
             k = STAT.get(s.get("name"))
             if k:
                 stats[side][k] = _float(str(s.get("displayValue")).replace("%", ""), 0.0)
+                if k == "rc":
+                    box_rc.add(side)
     reds = {"home": 0, "away": 0}
     for e in (summary or {}).get("keyEvents") or []:
-        if "red" in ((e.get("type") or {}).get("type") or ""):
-            side = "home" if str((e.get("team") or {}).get("id")) == T.get("home", {}).get("id") else "away"
-            reds[side] += 1
+        if is_red(e):
+            tid = str((e.get("team") or {}).get("id"))
+            side = next((x for x in ("home", "away") if T.get(x, {}).get("id") == tid), None)
+            if side:  # takımı belli olmayan olay sayılmaz
+                reds[side] += 1
+        elif red_overturned(e):
+            tid = str((e.get("team") or {}).get("id"))
+            side = next((x for x in ("home", "away") if T.get(x, {}).get("id") == tid), None)
+            if side:
+                reds[side] = max(0, reds[side] - 1)
     for side in ("home", "away"):
         s = stats[side]
-        s["rc"] = max(s["rc"], reds[side])
+        if side not in box_rc:  # resmi istatistik varsa o esas alınır; olay listesi yalnız yedek
+            s["rc"] = reds[side]
         off = max(0.0, s["total"] - s["on"] - s["blocked"])
         s["xg"] = 0.12 * s["on"] + 0.035 * off + 0.02 * s["blocked"]  # yedek: şut türlerinden kaba tahmin
     has, src = False, "ESPN (kaba xG)"
