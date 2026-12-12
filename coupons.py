@@ -6,10 +6,12 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v12"
 
 import math
 import re
+
+import numpy as np
 from itertools import combinations
 
 H1 = 0.45  # golün ilk yarıya düşen payı
@@ -284,10 +286,21 @@ MATCH = {}  # mid -> {"lam": (lh, la), "share": ilk yarı payı}
 _GRID = {}
 
 
+_MASK = {}   # (mid, kod) -> bool dizisi
+_CONF = {}   # (mid, kodA, kodB) -> çelişki sonucu
+
+
 def register_match(mid, lam, share=None):
-    if lam:
-        MATCH[mid] = {"lam": tuple(lam), "share": share or H1}
-        _GRID.pop(mid, None)
+    if not lam:
+        return
+    new = {"lam": tuple(round(x, 4) for x in lam), "share": round(share or H1, 4)}
+    if MATCH.get(mid) == new:
+        return
+    MATCH[mid] = new
+    _GRID.pop(mid, None)
+    for d in (_MASK, _CONF):
+        for k in [k for k in d if k[0] == mid]:
+            d.pop(k, None)
 
 
 def _grid(mid, sel=None):
@@ -307,10 +320,21 @@ def _grid(mid, sel=None):
     ph2 = [pois(k, lh * (1 - s)) for k in range(N)]
     pa2 = [pois(k, la * (1 - s)) for k in range(N)]
     g = [(ph1[a] * pa1[b] * ph2[c] * pa2[d], a, b, c, d) for a in range(N) for b in range(N) for c in range(N) for d in range(N)]
-    tot = sum(x[0] for x in g)
-    g = [(p / tot, a, b, c, d) for p, a, b, c, d in g if p > 1e-7]
-    _GRID[mid] = g
-    return g
+    g = [x for x in g if x[0] > 1e-7]
+    arr = np.array(g)
+    arr[:, 0] /= arr[:, 0].sum()
+    _GRID[mid] = arr  # sütunlar: olasılık, İY ev, İY dep, 2Y ev, 2Y dep
+    return arr
+
+
+def _mask(mid, kod, f):
+    key = (mid, kod)
+    m = _MASK.get(key)
+    if m is None:
+        g = _GRID[mid]
+        m = np.fromiter((bool(f(int(a), int(b), int(c), int(d))) for a, b, c, d in g[:, 1:]), dtype=bool, count=len(g))
+        _MASK[key] = m
+    return m
 
 
 _SPC = {
@@ -344,16 +368,19 @@ def goal_event(kod):
     return None
 
 
-def _goal_dir(mid, f):
+def _goal_dir(mid, f, kod=None):
     """Seçim tutarsa beklenen toplam gol nasıl değişir: +1 daha gollü, −1 daha az gollü, 0 nötr."""
     g = _grid(mid)
-    if not g or not f:
+    if g is None or not f:
         return 0
-    pa = sum(p for p, *x in g if f(*x))
+    m = _mask(mid, kod, f) if kod else np.fromiter((bool(f(*map(int, x))) for x in g[:, 1:]), dtype=bool, count=len(g))
+    p = g[:, 0]
+    pa = p[m].sum()
     if pa <= 0:
         return 0
-    e_all = sum(p * sum(x) for p, *x in g)
-    e_a = sum(p * sum(x) for p, *x in g if f(*x)) / pa
+    tot = g[:, 1:].sum(axis=1)
+    e_all = (p * tot).sum()
+    e_a = (p[m] * tot[m]).sum() / pa
     return 1 if e_a - e_all > 0.25 else (-1 if e_a - e_all < -0.25 else 0)
 
 
@@ -380,12 +407,21 @@ def _nba_dir(kod):
 
 
 def conflict(a, b):
-    """İki seçim aynı maçta birbirine ters mi? (gerekçe metni ya da None)"""
+    """İki seçim aynı maçta birbirine ters mi? (gerekçe metni ya da None) — sonuç önbelleğe alınır."""
     if a["mid"] != b["mid"]:
         return None
     ka, kb = tuple(a.get("kod") or ()), tuple(b.get("kod") or ())
     if ka == kb:
         return None
+    key = (a["mid"], ka, kb)
+    if key in _CONF:
+        return _CONF[key]
+    r = _conflict(a, b, ka, kb)
+    _CONF[key] = r
+    return r
+
+
+def _conflict(a, b, ka, kb):
     if a["Spor"] == "🏀":
         if ka and kb and ka[0] == "PP" and kb[0] == "PP" and ka[1] == kb[1] and ka[3] != kb[3]:
             return "aynı oyuncu için üst ve alt"
@@ -394,16 +430,18 @@ def conflict(a, b):
             return "maç toplamı ile oyuncu sayısı ters yönde"
         return None
     fa, fb = goal_event(ka), goal_event(kb)
-    g = _grid(a["mid"], a) or _grid(b["mid"], b)
-    if fa and fb and g:
-        pa = sum(p for p, *x in g if fa(*x))
-        pb = sum(p for p, *x in g if fb(*x))
-        pab = sum(p for p, *x in g if fa(*x) and fb(*x))
+    g = _grid(a["mid"], a)
+    if g is None:
+        g = _grid(b["mid"], b)
+    if fa and fb and g is not None:
+        ma, mb = _mask(a["mid"], ka, fa), _mask(a["mid"], kb, fb)
+        p = g[:, 0]
+        pa, pb, pab = p[ma].sum(), p[mb].sum(), p[ma & mb].sum()
         if pa > 0 and pb > 0 and pab / (pa * pb) < 0.85:
             return f"birlikte tutma ihtimali düşük (%{pab * 100:.0f})"
         return None
-    da = _goal_dir(a["mid"], fa) if fa else _stat_dir(ka)
-    db = _goal_dir(b["mid"], fb) if fb else _stat_dir(kb)
+    da = _goal_dir(a["mid"], fa, ka) if fa else _stat_dir(ka)
+    db = _goal_dir(b["mid"], fb, kb) if fb else _stat_dir(kb)
     if da and db and da != db:
         return "biri gollü/baskılı, diğeri az gollü/sakin maç bekliyor"
     return None
@@ -445,7 +483,9 @@ def scenario_fit(sel, scen):
         return ""
     kod = tuple(sel.get("kod") or ())
     f = goal_event(kod)
-    d = _goal_dir(sel["mid"], f) if f else _stat_dir(kod)
+    if f and sel.get("lam"):
+        _grid(sel["mid"], sel)
+    d = _goal_dir(sel["mid"], f, kod) if f else _stat_dir(kod)
     want = 1 if scen["tot"] > 2.9 else (-1 if scen["tot"] < 2.3 else 0)
     if d and want and d != want:
         return "⚠️ ters"
