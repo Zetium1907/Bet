@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v13"
 
 import math
 import re
@@ -547,6 +547,62 @@ KEYS = list(dict.fromkeys(STAT.values())) + ["xg", "big", "inside", "touch"]
 BASE10 = 8.0
 
 
+# ESPN'in Opta anlatımındaki her şutun konumundan xG (Sofascore yerine; aynı kaynak, ek istek yok)
+_XG_LOC = [("penalty", 0.76), ("very close range", 0.38), ("six yard box", 0.36), ("centre of the box", 0.13),
+           ("difficult angle", 0.04), ("side of the box", 0.06), ("more than 35 yards", 0.015), ("long range", 0.02),
+           ("outside the box", 0.035), ("direct free kick", 0.06)]
+
+
+def _shot_xg(t):
+    tl = t.lower()
+    x = next((v for k, v in _XG_LOC if k in tl), 0.07)
+    if "header" in tl and "penalty" not in tl:
+        x *= 0.65
+    if "fast break" in tl:
+        x *= 1.3
+    return min(0.8, x)
+
+
+def _tok(s):
+    import unicodedata
+    s = unicodedata.normalize("NFKD", (s or "").lower().replace("&", " and ")).encode("ascii", "ignore").decode()
+    return {w for w in re.split(r"[^a-z0-9]+", s) if w and w not in ("fc", "cf", "and", "the", "de", "ac", "sc", "afc")}
+
+
+def _side_of(team, names):
+    t = _tok(team)
+    if not t:
+        return None
+    sc = {x: len(t & _tok(names[x])) / max(1, min(len(t), len(_tok(names[x])))) for x in ("home", "away")}
+    best = max(sc, key=sc.get)
+    return best if sc[best] >= 0.5 and sc[best] > sc["away" if best == "home" else "home"] else None
+
+
+def shots_from_commentary(summary, T):
+    """→ {'home': [(dk, xg)], 'away': [...]} ya da None (anlatım yoksa)."""
+    com = (summary or {}).get("commentary") or []
+    if not com:
+        return None
+    names = {s: (T.get(s) or {}).get("name") or "" for s in ("home", "away")}
+    out, seen = {"home": [], "away": []}, 0
+    for c in com:
+        t = c.get("text") or ""
+        tl = t.lower()
+        shot = (t.startswith("Attempt") or t.startswith("Goal!") or t.startswith("Penalty saved") or t.startswith("Penalty missed")
+                or " hits the " in tl and ("post" in tl or "bar" in tl))
+        if not shot or "own goal" in tl:
+            continue
+        seen += 1
+        m = re.search(r"\(([^()]+)\)", t)
+        team = m.group(1) if m else ""
+        side = _side_of(team, names)
+        if not side:
+            continue
+        mins = [int(x) for x in re.findall(r"\d+", ((c.get("time") or {}).get("displayValue") or "0"))] or [0]
+        out[side].append((sum(mins[:2]), _shot_xg(t)))
+    return out if seen else None
+
+
 def live_state(summary):
     T, comp = teams(summary)
     st = comp.get("status") or {}
@@ -574,9 +630,21 @@ def live_state(summary):
         s = stats[side]
         s["rc"] = max(s["rc"], reds[side])
         off = max(0.0, s["total"] - s["on"] - s["blocked"])
-        s["xg"] = 0.12 * s["on"] + 0.035 * off + 0.02 * s["blocked"]  # ESPN'de xG yok: şut türlerinden tahmin
+        s["xg"] = 0.12 * s["on"] + 0.035 * off + 0.02 * s["blocked"]  # yedek: şut türlerinden kaba tahmin
+    has, src = False, "ESPN (kaba xG)"
+    try:
+        sh = shots_from_commentary(summary, T)
+    except Exception:
+        sh = None
+    if sh and sum(len(v) for v in sh.values()) >= 0.6 * sum(stats[x]["total"] for x in stats):
+        has, src = True, "ESPN şut konumu xG"
+        for side in ("home", "away"):
+            v = sh[side]
+            stats[side]["xg"] = sum(x for _, x in v)
+            stats[side]["big"] = float(sum(1 for _, x in v if 0.3 <= x < 0.7))
+            stats[side]["inside"] = float(sum(1 for _, x in v if x >= 0.06))
     sc = (int(_float(T.get("home", {}).get("score"), 0)), int(_float(T.get("away", {}).get("score"), 0)))
-    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock, "has_xg": False, "src": "ESPN"}
+    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock, "has_xg": has, "src": src}
 
 
 def refine_proxy(state):
@@ -696,9 +764,35 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
     if short != "HT" and ls >= 0.68 and inten >= 1.2 and p15 >= 0.33 and m < 88:
         alert(f"press-{lead}", "high" if p15 >= 0.45 else "mid", f"Gol baskısı: {lead}",
               f"{window} baskının %{ls * 100:.0f}'i {lead}'da. Sonraki {win} dk gol olasılığı %{p15 * 100:.0f}; golü {lead} atar %{pn_lead * 100:.0f}.")
-    if short != "HT" and ls >= 0.62 and (dl["blocked"] + dl["on"] >= 3 or dl["corners"] >= 2 or dl["crosses"] >= 4):
-        alert(f"corner-{lead}", "mid", f"Korner beklentisi: {lead}",
-              f"{window}: {dl['total']:.0f} şut, {dl['blocked']:.0f} blok, {dl['crosses']:.0f} orta. 10 dk içinde korner %{pc10 * 100:.0f}; maç sonu ~{exp_c:.1f} korner.")
+    # Korner uyarıları yalnız korner üreten bir maç DURUMU varsa: rakip 10 kişi, geride kalan favori, son dakika yüklenmesi,
+    # skoru koruyan takımın kapanması. Her biri takıma özel 10 dk ve maç sonu korner beklentisiyle verilir.
+    if short != "HT" and m < 88:
+        base = {"home": (1 - w) * 5.2 / 95 + w * H["corners"] / el, "away": (1 - w) * 4.3 / 95 + w * A["corners"] / el}
+        fav = None
+        if pre_lam:
+            fav = "home" if pre_lam[0] - pre_lam[1] >= 0.35 else ("away" if pre_lam[1] - pre_lam[0] >= 0.35 else None)
+        for side, nm, opp, sh_, d_ in (("home", hn, "away", share, dH), ("away", an, "home", 1 - share, dA)):
+            behind = (diff < 0) if side == "home" else (diff > 0)
+            level = diff == 0
+            why, k = None, 1.0
+            if s["stats"][opp]["rc"] > s["stats"][side]["rc"] and m >= 20:
+                why, k = f"rakip {'ev sahibi' if opp == 'home' else 'deplasman'} 10 kişi; geriye yaslanacak, kanatlardan yüklenme artar", 1.45
+            elif fav == side and (behind or level) and m >= 55 and sh_ >= 0.55:
+                why, k = f"maç önü favorisi {'geride' if behind else 'berabere'} ve oyunu domine ediyor", 1.35
+            elif behind and m >= 70 and sh_ >= 0.55:
+                why, k = f"{abs(diff)} gol geride, son {rem} dk yüklenme dönemi", 1.4
+            elif sh_ >= 0.70 and (d_["crosses"] >= 4 or d_["blocked"] >= 3) and not behind and level and m >= 60:
+                why, k = "berabere skorda tek yönlü baskı; orta ve blok şutlar artıyor", 1.25
+            if not why:
+                continue
+            rate = base[side] * k
+            wn = min(15, rem)
+            p10 = 1 - math.exp(-rate * wn)
+            ex = (H if side == "home" else A)["corners"] + rate * rem
+            if p10 >= 0.55:
+                alert(f"corner-{side}-{why[:12]}-{gh}{ga}", "high" if p10 >= 0.72 else "mid", f"Korner fırsatı: {nm}",
+                      f"Neden: {why}. {nm} {wn} dk içinde korner %{p10 * 100:.0f}; maç sonu {nm} ~{ex:.1f} korner "
+                      f"(şu an {(H if side == 'home' else A)['corners']:.0f}). Bakılacak pazar: {nm} korner üst / sıradaki korner.")
     for side, nm, other in (("home", hn, an), ("away", an, hn)):
         rc = s["stats"][side]["rc"]
         if rc:
@@ -784,6 +878,8 @@ def team_profile(past, tid):
     return {"n": n, "for": {k: v / n for k, v in f.items()}, "against": {k: v / n for k, v in a.items()}, "gf": goals / n}
 
 
+MIN_LINE_TEAM = {"total": 7.5, "on": 2.5, "saves": 2.5, "corners": 3.5, "cards": 1.5}
+MIN_LINE_MATCH = {"total": 18.5, "on": 5.5, "saves": 4.5, "corners": 7.5, "cards": 2.5}
 PHI = {"total": 1.6, "on": 1.4, "saves": 1.3, "corners": 1.6, "cards": 1.4}
 
 
@@ -842,7 +938,12 @@ def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
             po = nb_over(m, ln, PHI[k] * 1.05)
             sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("MS", k, "Ü", ln), "kat": k})
             sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("MS", k, "A", ln), "kat": k})
-    return exp, [s for s in sel if 0.05 < s["p"] < 0.95]
+    def ok(s):  # "1 isabetli şut olur" gibi neredeyse kesin, değersiz çizgiler elenir
+        k = s["kod"]
+        ln, kat = k[-1], s["kat"]
+        floor = (MIN_LINE_MATCH if k[0] == "MS" else MIN_LINE_TEAM)[kat]
+        return ln >= floor and 0.05 < s["p"] < 0.95
+    return exp, [s for s in sel if ok(s)]
 
 
 
