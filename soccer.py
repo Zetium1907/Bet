@@ -16,9 +16,10 @@ def _pois(k, lam):
     return math.exp(-lam) * lam**k / math.factorial(k)
 
 
-def score_matrix(lh, la, n=10):
+def score_matrix(lh, la, n=10, rho=None):
+    rho = RHO if rho is None else rho
     m = [[_pois(i, lh) * _pois(j, la) for j in range(n + 1)] for i in range(n + 1)]
-    for (i, j), t in {(0, 0): 1 - lh * la * RHO, (0, 1): 1 + lh * RHO, (1, 0): 1 + la * RHO, (1, 1): 1 - RHO}.items():
+    for (i, j), t in {(0, 0): 1 - lh * la * rho, (0, 1): 1 + lh * rho, (1, 0): 1 + la * rho, (1, 1): 1 - rho}.items():
         m[i][j] *= max(t, 0.0)
     s = sum(map(sum, m))
     return [[v / s for v in r] for r in m]
@@ -221,7 +222,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -372,6 +373,30 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
                 else:
                     la *= 1 + k
 
+    # 5b) fikstür yoğunluğu: son 10 günde oynanan maç sayısı (tüm turnuvalar) ----
+    for side in ("home", "away"):
+        rows = form.get(side) or []
+        if kickoff and rows:
+            n10 = sum(1 for r in rows if (d := local_dt(r["date"])) and 0 < (kickoff - d).total_seconds() / 86400 <= 10)
+            if n10 >= 3:
+                if side == "home":
+                    lh *= 0.97
+                else:
+                    la *= 0.97
+                add("Fikstür yoğunluğu", "Ev" if side == "home" else "Dep", f"Son 10 günde {n10} maç → yorgunluk/rotasyon −3%", -1)
+
+    # 5c) derbi / rekabet maçı ---------------------------------------------
+    derby = False
+    try:
+        import extra
+        derby = extra.is_derby(H.get("name", ""), A.get("name", ""))
+    except Exception:
+        pass
+    if derby:
+        lh, la = lh * 0.96, la * 0.96
+        add("Derbi / rekabet maçı", "Maç", "Gerginlik yüksek: genelde daha az net pozisyon, daha çok faul ve kart → gol −4%, kart +15%; "
+            "form ve sıralamanın etkisi azalır", 0)
+
     # 6) kadro / rotasyon -----------------------------------------------------
     lu = lineups(summary)
     confirmed = all(len((lu.get(s) or {}).get("ids") or []) >= 11 for s in ("home", "away"))
@@ -412,13 +437,24 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
     sharp = fair_probs(build_odds([pin])) if pin else {}
     lam_mkt = fit_market(fair)
     lam = lam_model
+    early = bool(rowH and rowA) and min(nH, nA) < 6 and not (dc and min(dc["nh"], dc["na"]) >= 6)
+    cup = lg in CUPS
+    mw = max(market_w, 0.75) if (early or derby or cup) else market_w
+    if cup and lam_mkt:
+        add("Avrupa kupası", "Maç", "Takımlar farklı liglerden; lig gücü doğrudan karşılaştırılamaz → piyasaya %75 yaslanıldı", 0)
+    if early:
+        add("Sezon başı belirsizliği", "Maç", "Takımların bu sezon az maçı var; tahmin piyasaya daha çok yaslandı (%75)", -1)
     if lam_mkt:
-        lam = tuple(math.exp(market_w * math.log(m) + (1 - market_w) * math.log(o)) for m, o in zip(lam_mkt, lam_model))
-    mat = score_matrix(*lam)
+        lam = tuple(math.exp(mw * math.log(m) + (1 - mw) * math.log(o)) for m, o in zip(lam_mkt, lam_model))
+    rho_v = (rho or {}).get("rho")
+    if rho and abs(rho_v - RHO) >= 0.02:
+        add("Ligin beraberlik eğilimi", "Maç", f"Bu sezon maçların %{rho['draw'] * 100:.0f}'i berabere bitti ({rho['n']} maç); "
+            f"düşük skor ve beraberlik olasılıkları buna göre ayarlandı", 0)
+    mat = score_matrix(*lam, rho=rho_v)
     probs = market_probs(mat)
     if sharp:  # gösterilen olasılıklar ile değer hesabı aynı olsun
         probs = {k: (0.75 * sharp[k] + 0.25 * v if k in sharp else v) for k, v in probs.items()}
-    p_model = market_probs(score_matrix(*lam_model))
+    p_model = market_probs(score_matrix(*lam_model, rho=rho_v))
 
     # 9) analiz güveni: bir bahsin tutma ihtimali DEĞİL, verinin sağlamlığı ----------
     parts = [("Temel", 0.30)]
@@ -428,6 +464,10 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
         parts.append(("Az sezon verisi", 0.10))
     if form.get("home") and form.get("away"):
         parts.append(("Son 5 maç formu", 0.10))
+    if early:
+        parts.append(("Sezon başı belirsizliği", -0.10))
+    if derby:
+        parts.append(("Derbi (öngörülebilirlik düşük)", -0.05))
     if len(books) >= 2:
         parts.append((f"{len(books)} sitenin oranı", 0.20))
     elif books:
@@ -462,7 +502,8 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             "probs": probs, "fair": fair, "odds": odds, "recs": recs, "factors": factors, "confidence": conf,
             "scores": top_scores(mat), "lineups": lu, "confirmed": confirmed, "moves": mv, "note": note,
             "venue": (gi.get("venue") or {}).get("fullName"), "city": ((gi.get("venue") or {}).get("address") or {}).get("city"),
-            "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books], "conf_parts": parts}
+            "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books], "conf_parts": parts,
+            "derby": derby, "rho": rho_v, "mat": mat}
 
 
 def rate(odds, probs, conf, dist=None, sharp=None):
@@ -500,7 +541,7 @@ def rate(odds, probs, conf, dist=None, sharp=None):
 STAT = {"shotsOnTarget": "on", "totalShots": "total", "blockedShots": "blocked", "wonCorners": "corners",
         "possessionPct": "poss", "foulsCommitted": "fouls", "yellowCards": "yc", "redCards": "rc", "saves": "saves",
         "totalCrosses": "crosses", "offsides": "offsides"}
-KEYS = list(dict.fromkeys(STAT.values())) + ["xg"]
+KEYS = list(dict.fromkeys(STAT.values())) + ["xg", "big", "inside", "touch"]
 BASE10 = 8.0
 
 
@@ -531,13 +572,46 @@ def live_state(summary):
         s = stats[side]
         s["rc"] = max(s["rc"], reds[side])
         off = max(0.0, s["total"] - s["on"] - s["blocked"])
-        s["xg"] = 0.12 * s["on"] + 0.035 * off + 0.02 * s["blocked"]
+        s["xg"] = 0.12 * s["on"] + 0.035 * off + 0.02 * s["blocked"]  # ESPN'de xG yok: şut türlerinden tahmin
     sc = (int(_float(T.get("home", {}).get("score"), 0)), int(_float(T.get("away", {}).get("score"), 0)))
-    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock}
+    return {"minute": minute, "short": short, "score": sc, "stats": stats, "teams": T, "clock": clock, "has_xg": False, "src": "ESPN"}
+
+
+def refine_proxy(state):
+    """Sofascore'dan ceza sahası şutu/büyük pozisyon geldiyse ama xG gelmediyse daha iyi tahmini xG."""
+    if state.get("has_xg"):
+        return state
+    for side in ("home", "away"):
+        s = state["stats"][side]
+        if s.get("inside"):
+            s["xg"] = 0.09 * s["inside"] + 0.03 * max(0.0, s["total"] - s["inside"]) + 0.15 * s.get("big", 0)
+    return state
+
+
+# Maç içinde gol hızı sabit değildir: ilk dakikalar temkinli, son 15 dakika (yorgunluk, risk alma, uzatmalar) en gollü.
+CURVE = [(15, 0.85), (30, 0.95), (46, 1.05), (60, 0.98), (75, 1.05), (200, 1.20)]
+
+
+def curve_avg(m0, m1):
+    """m0–m1 dakikaları arasındaki ortalama gol hızı çarpanı."""
+    if m1 <= m0:
+        return 1.0
+    tot, prev = 0.0, 0
+    for end, k in CURVE:
+        a, b = max(m0, prev), min(m1, end)
+        if b > a:
+            tot += (b - a) * k
+        prev = end
+    return tot / (m1 - m0) / _CURVE_NORM
+
+
+_CURVE_NORM = 1.0
+_CURVE_NORM = curve_avg(0, 95)  # 95 dakikanın ortalaması 1 olsun
 
 
 def pressure(d):
-    return 3 * d["on"] + 1.0 * d["total"] + 1.2 * d["corners"] + 1.0 * d["blocked"] + 0.3 * d["crosses"]
+    return (3 * d["on"] + 1.0 * d["total"] + 1.2 * d["corners"] + 1.0 * d["blocked"] + 0.3 * d["crosses"]
+            + 4 * d.get("big", 0) + 0.5 * d.get("inside", 0) + 0.15 * d.get("touch", 0) + 6 * d.get("xg_d", 0))
 
 
 def update_history(hist, s):
@@ -565,16 +639,19 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
         ref = hist[0]
     if ref:
         span = max(1, m - ref["m"])
-        dH = {k: H[k] - ref["h"].get(k, 0) for k in KEYS}
-        dA = {k: A[k] - ref["a"].get(k, 0) for k in KEYS}
+        dH = {k: H.get(k, 0) - ref["h"].get(k, 0) for k in KEYS}
+        dA = {k: A.get(k, 0) - ref["a"].get(k, 0) for k in KEYS}
         window = f"son {span} dk"
     else:
-        span, dH, dA, window = el, dict(H), dict(A), "maç geneli (geçmiş birikiyor)"
+        span, window = el, "maç geneli (geçmiş birikiyor)"
+        dH, dA = {k: H.get(k, 0) for k in KEYS}, {k: A.get(k, 0) for k in KEYS}
+    real = bool(s.get("has_xg"))
+    dH["xg_d"], dA["xg_d"] = (dH["xg"], dA["xg"]) if real else (0, 0)  # gerçek xG artışı baskıya ayrıca eklenir
     ph, pa = pressure(dH) * 10 / span, pressure(dA) * 10 / span
     share = ph / (ph + pa) if ph + pa > 0 else 0.5
     inten = max(0.3, min(2.5, (ph + pa) / (2 * BASE10)))
 
-    w = min(0.6, el / 150)
+    w = min(0.7, el / 120) if real else min(0.6, el / 150)  # gerçek xG'ye daha çok güvenilir
     rh = (1 - w) * pre[0] / 95 + w * H["xg"] / el
     ra = (1 - w) * pre[1] / 95 + w * A["xg"] / el
     diff = gh - ga
@@ -585,8 +662,11 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
     rh_s = rh * (0.6 + 0.8 * share) * (0.7 + 0.3 * inten)
     ra_s = ra * (0.6 + 0.8 * (1 - share)) * (0.7 + 0.3 * inten)
     win = min(15, rem)
-    p15 = 1 - math.exp(-(rh_s + ra_s) * win)
-    mu = (rh + ra) * rem
+    m_now = 45 if short == "HT" else m
+    k15 = curve_avg(m_now, m_now + win)
+    krest = curve_avg(m_now, m_now + rem)
+    p15 = 1 - math.exp(-(rh_s + ra_s) * win * k15)
+    mu = (rh + ra) * rem * krest
     prest = 1 - math.exp(-mu)
     p2 = 1 - _pcdf(1, mu)
     pnext = rh_s / (rh_s + ra_s) if rh_s + ra_s else 0.5
@@ -599,7 +679,8 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
 
     r = {"minute": m, "short": short, "score": (gh, ga), "window": window, "share": share, "inten": inten,
          "p15": p15, "prest": prest, "p2": p2, "pnext": pnext, "pc10": pc10, "exp_c": exp_c, "exp_k": exp_k,
-         "exp_final": (gh + rh * rem, ga + ra * rem), "alerts": [], "press": (ph, pa)}
+         "exp_final": (gh + rh * rem * krest, ga + ra * rem * krest), "alerts": [], "press": (ph, pa),
+         "xg": (H["xg"], A["xg"]), "real_xg": real, "src": s.get("src", "ESPN"), "big": (H.get("big", 0), A.get("big", 0))}
     if short == "FT":
         return r
     al = r["alerts"]
@@ -635,8 +716,15 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
     if 30 <= m <= 80 and short != "HT" and inten < 0.6 and prest < 0.55:
         alert(f"low-{gh + ga}", "low", "Düşük tempo → alt eğilimi",
               f"Baskı ortalamanın %{inten * 100:.0f}'i. Kalan sürede gol %{prest * 100:.0f} (toplam {gh + ga + 0.5} üst için).")
+    for side, nm, d_, g_, xg_ in (("home", hn, dH, gh, H["xg"]), ("away", an, dA, ga, A["xg"])):
+        if ref and d_.get("big", 0) >= 2 and short != "HT":
+            alert(f"big-{nm}-{int(H.get('big', 0) + A.get('big', 0))}", "high", f"Net pozisyon serisi: {nm}",
+                  f"{window} içinde {d_['big']:.0f} büyük pozisyon. Gol olasılığı (15 dk) %{p15 * 100:.0f}.")
+        if real and m >= 30 and xg_ - g_ >= 1.0 and short != "HT":
+            alert(f"xgap-{nm}-{g_}", "mid", f"{nm} xG'ye göre şanssız",
+                  f"{xg_:.2f} xG üretti ama {g_} gol attı. Üretim sürerse gol gelme ihtimali yüksek; kalan sürede gol %{prest * 100:.0f}.")
     if gh + ga == 0 and 30 <= m <= 75 and H["xg"] + A["xg"] >= 1.2:
-        alert("xg-nil", "mid", "Golsüz ama pozisyon çok", f"Tahmini xG {H['xg'] + A['xg']:.2f}, skor 0-0. Kalan sürede gol %{prest * 100:.0f}.")
+        alert("xg-nil", "mid", "Golsüz ama pozisyon çok", f"{'xG' if real else 'Tahmini xG'} {H['xg'] + A['xg']:.2f}, skor 0-0. Kalan sürede gol %{prest * 100:.0f}.")
     if m >= 78 and diff == 0 and inten >= 1.1 and short != "HT":
         alert(f"late-{gh}", "mid", "Son dakika golü potansiyeli", f"Beraberlik, tempo yüksek. Kalan {rem} dk'da gol %{prest * 100:.0f}.")
     if m >= 15 and (fouls10 >= 6 or (cards >= 2 and cards / el * 95 >= 6)):
@@ -753,3 +841,59 @@ def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
             sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("MS", k, "Ü", ln), "kat": k})
             sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("MS", k, "A", ln), "kat": k})
     return exp, [s for s in sel if 0.05 < s["p"] < 0.95]
+
+
+
+# ============================================================ analist yorumu
+def commentary(a, steam=None):
+    """Kural tabanlı, profesyonel analist dilinde kısa yorum: senaryo, güç dengesi, eksikler, piyasa, değer ve riskler."""
+    import coupons
+    H, A = a["home"]["name"], a["away"]["name"]
+    p, lam = a["probs"], a["lam"]
+    sc = coupons.scenario(lam, p)
+    out = [f"**Senaryo:** {sc['text']}. En olası skorlar: " + ", ".join(f"{i}-{j}" for (i, j), _ in a["scores"][:3]) + "."]
+    xg = a.get("xg")
+    if xg and xg[0] and xg[1]:
+        xh, xa = xg
+        out.append(f"**Güç dengesi:** {H} evinde maç başı {(xh['xg_home'] or xh['xg']):.2f} xG üretip {(xh['xga_home'] or xh['xga']):.2f} veriyor; "
+                   f"{A} deplasmanda {(xa['xg_away'] or xa['xg']):.2f} üretip {(xa['xga_away'] or xa['xga']):.2f} veriyor. "
+                   + ("Ev sahibinin son 6 maçtaki xG'si sezon ortalamasının üstünde (form yükselişte). " if xh["l_xg"] > xh["xg"] * 1.1 else "")
+                   + ("Deplasmanın son 6 maçtaki xG'si düşüşte. " if xa["l_xg"] < xa["xg"] * 0.9 else ""))
+    ab = a.get("absn")
+    if ab:
+        keys = []
+        for nm, lst in ((H, ab[0]), (A, ab[1])):
+            miss = sorted([x for x in lst if not x.get("uyari") and x.get("share", 0) > 0.04], key=lambda x: -x["share"])[:2]
+            if miss:
+                keys.append(f"{nm}: " + ", ".join(f"{x['Oyuncu']} ({x['G+A']} G+A, {x['Durum'].lower()})" for x in miss))
+        if keys:
+            out.append("**Kritik eksikler:** " + "; ".join(keys) + ". Bu oyuncuların gol katkısı tahmine düşüş olarak yansıtıldı.")
+    if steam:
+        x = steam[0]
+        nm = {"1": H, "2": A, "X": "beraberlik"}.get(x["Pazar"], x["Pazar"])
+        out.append(f"**Piyasa:** {nm} tarafına para giriyor ({x['Önce']:.2f} → {x['Şimdi']:.2f}, {x['Süre']}). Keskin para genelde "
+                   "bilgiye dayanır; bu yöne ters bahis yapacaksanız gerekçeniz güçlü olmalı.")
+    notes = []
+    if a.get("derby"):
+        notes.append("derbi: form ve sıralama daha az belirleyici, kart sayısı yükselir")
+    for f in a["factors"]:
+        if f["Faktör"] in ("Fikstür yoğunluğu", "Rotasyon riski", "Sezon başı belirsizliği", "Eleme turu", "Hava durumu") and f["yon"] < 0:
+            notes.append(f"{f['Faktör'].lower()} ({f['Taraf']})")
+    r = a.get("ref")
+    if r and r.get("n") and abs(r["k"] - 1) >= 0.08:
+        notes.append(f"hakem {r['name']} kartta {'sert' if r['k'] > 1 else 'yumuşak'} (ort. {r['cards']:.1f})")
+    if notes:
+        out.append("**Dikkat:** " + "; ".join(notes) + ".")
+    val = [x for x in a["recs"] if x["Değer"] >= coupons.MIN_EDGE and x["Olasılık"] >= 0.3]
+    if val:
+        b = val[0]
+        fit = coupons.scenario_fit({"Spor": "⚽", "mid": a.get("eid"), "kod": b.get("kod"), "lam": lam}, sc)
+        out.append(f"**Değer:** {b['Bahis']} @ {b['En iyi oran']:.2f} ({b['Site']}): olasılık %{b['Olasılık'] * 100:.0f}, "
+                   f"beklenen değer %{b['Değer'] * 100:+.0f}" + (" — senaryoyla uyumlu." if fit == "✓" else
+                                                               " — dikkat: senaryonun ters yönü; değer fiyattan geliyor, risk daha yüksek."))
+    else:
+        out.append("**Değer:** Oranlar modelle uyumlu; belirgin bir fiyat hatası yok. Profesyonel yaklaşım bu maçı pas geçmektir.")
+    lvl = "yüksek" if a["confidence"] >= 0.7 else ("orta" if a["confidence"] >= 0.5 else "düşük")
+    out.append(f"**Güven:** {lvl} (%{a['confidence'] * 100:.0f}). " + ("Veri sağlam." if lvl == "yüksek" else
+               "Tahminler daha belirsiz; tutarı düşük tutun." if lvl == "orta" else "Veri zayıf; bu maçta bahisten kaçının."))
+    return sc, out
