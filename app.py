@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v13"
-REQUIRED = {"espn": "v11", "soccer": "v13", "nba": "v11", "coupons": "v13", "results": "v11", "extra": "v12", "ledger": "v11"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v14"
+REQUIRED = {"espn": "v11", "soccer": "v14", "nba": "v11", "coupons": "v13", "results": "v11", "extra": "v14", "ledger": "v11"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
