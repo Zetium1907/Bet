@@ -1,6 +1,8 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
+__version__ = "v11"
+
 import json
 import math
 

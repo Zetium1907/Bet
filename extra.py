@@ -4,6 +4,8 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
+__version__ = "v11"
+
 import json
 import math
 import re

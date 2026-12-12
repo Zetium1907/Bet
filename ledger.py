@@ -6,6 +6,8 @@ geçici tutulur (uyuyunca silinir); CSV olarak indirip geri yükleyebilirsiniz.
 """
 from __future__ import annotations
 
+__version__ = "v11"
+
 import csv
 import io
 import json

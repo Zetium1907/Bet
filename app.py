@@ -15,17 +15,39 @@ from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
 
-import espn
-import nba
-import soccer
-import sofa
-import coupons
-import results
-import ledger
-import extra
-from espn import SOCCER, TZ, DataError
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
+APP_VERSION = "v11"
+
+
+def _check_versions():
+    """GitHub'a eksik/eski yüklenen dosyaları adıyla söyler (en sık hata kaynağı)."""
+    import importlib
+    old = []
+    for name in ("espn", "soccer", "nba", "coupons", "results", "extra", "ledger", "sofa"):
+        try:
+            mod = importlib.import_module(name)
+            if getattr(mod, "__version__", None) != APP_VERSION:
+                old.append(f"{name}.py (eski: {getattr(mod, '__version__', 'v10 öncesi')})")
+        except Exception as e:  # dosya hiç yok
+            old.append(f"{name}.py (yok: {type(e).__name__})")
+    if old:
+        st.error(f"Bazı dosyalar güncel değil. app.py {APP_VERSION}, ama şunlar eski ya da eksik: " + ", ".join(old)
+                 + ". Bu dosyaları son zip'ten GitHub'a yeniden yükleyin (Upload files → Commit changes).")
+        st.stop()
+
+
+_check_versions()
+
+import espn  # noqa: E402  (önce sürüm kontrolü)
+import nba  # noqa: E402
+import soccer  # noqa: E402
+import sofa  # noqa: E402
+import coupons  # noqa: E402
+import results  # noqa: E402
+import ledger  # noqa: E402
+import extra  # noqa: E402
+from espn import SOCCER, TZ, DataError  # noqa: E402
 st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap');
 :root{--navy:#081a3a;--navy2:#0f2a5c;--navy3:#163a7a;--yel:#ffd60a;--yel2:#ffe680;--grn:#2ee27a;--line:rgba(255,214,10,.22)}
@@ -1259,9 +1281,15 @@ def book_tab():
 with tab_day:
     day_tab()
 with tab_pre:
-    soccer_pre() if sport.startswith("⚽") else nba_pre()
+    if sport.startswith("⚽"):
+        soccer_pre()
+    else:
+        nba_pre()
 with tab_live:
-    soccer_live_tab() if sport.startswith("⚽") else nba_live_tab()
+    if sport.startswith("⚽"):
+        soccer_live_tab()
+    else:
+        nba_live_tab()
 with tab_book:
     book_tab()
 with tab_help:

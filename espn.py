@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+__version__ = "v11"
+
 import hashlib
 import json
 import os

@@ -6,6 +6,8 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
+__version__ = "v11"
+
 import math
 import re
 from itertools import combinations

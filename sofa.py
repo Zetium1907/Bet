@@ -5,6 +5,8 @@ zaman zaman engeller. Engellerse uygulama ESPN verisiyle (tahmini xG) devam eder
 """
 from __future__ import annotations
 
+__version__ = "v11"
+
 import time
 
 import requests

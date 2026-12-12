@@ -1,6 +1,8 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
+__version__ = "v11"
+
 import math
 import statistics as stx
 from datetime import datetime, timedelta

@@ -1,6 +1,8 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
+__version__ = "v11"
+
 import math
 import re
 from datetime import datetime
