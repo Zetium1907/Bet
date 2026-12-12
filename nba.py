@@ -1,12 +1,14 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v15"
 
 import math
 import statistics as stx
 from datetime import datetime, timedelta
 
+import re
+from datetime import datetime
 from espn import local_dt, norm, TZ
 
 SIG_MARGIN, SIG_TOTAL = 12.5, 18.0
@@ -55,6 +57,97 @@ def injuries(summary):
             desc = " ".join(x for x in (det.get("type"), det.get("detail"), det.get("side")) if x) or (i.get("shortComment") or "")
             out.setdefault(tid, {})[str(a.get("id"))] = (i.get("status") or (i.get("type") or {}).get("description") or "?", desc, a.get("displayName"))
     return out
+
+
+# ================================================================ son haberler
+def _aid(a):
+    if a.get("id"):
+        return str(a["id"])
+    for l in a.get("links") or []:
+        m = re.search(r"/id/(\d+)", l.get("href") or "")
+        if m:
+            return m.group(1)
+    return None
+
+
+def nkey(name):
+    v = norm(name or "")
+    return "n:" + (" ".join(v) if isinstance(v, (list, tuple, set)) else str(v))
+
+
+def league_injuries(d):
+    """Lig geneli rapor → {takım_id: {oyuncu_id ya da 'n:isim': (durum, açıklama, isim)}}"""
+    out = {}
+    for t in (d or {}).get("injuries") or []:
+        tid = str(t.get("id") or (t.get("team") or {}).get("id") or "")
+        for i in t.get("injuries") or []:
+            a = i.get("athlete") or {}
+            nm = a.get("displayName") or ""
+            key = _aid(a) or nkey(nm)
+            out.setdefault(tid, {})[key] = (i.get("status") or "?", i.get("shortComment") or i.get("longComment") or "", nm)
+    return out
+
+
+def merge_injuries(game, league):
+    """Maç özeti + lig raporu; lig raporu daha yeni olduğu için öncelikli."""
+    out = {k: dict(v) for k, v in (game or {}).items()}
+    for tid, d in (league or {}).items():
+        out.setdefault(tid, {}).update(d)
+    return out
+
+
+NEG = ("ruled out", "will miss", "won't play", "will not play", "out for", "out indefinitely", "sidelined", "suspended", "surgery",
+       "to miss", "remains out", "will sit", "resting", "rest ", "load management", "doubtful", "questionable", "game-time decision",
+       "day-to-day", "injury", "injured", "strain", "sprain", "illness")
+POS = ("return", "returns", "cleared", "available", "upgraded", "will play", "back in the lineup", "set to play")
+
+
+def team_news(articles, teams, rosters, hours=48):
+    """İki takımla ilgili son haberler; oyuncu adı geçen olumsuz haberler işaretlenir.
+    teams: {'home': {...id,name,abbr}}, rosters: {side: [(id, isim)]} → [{'Takım','Başlık','Saat','Oyuncu','Durum','pid'}]"""
+    now = datetime.now(TZ)
+    out = []
+    ids = {str(t["id"]): side for side, t in teams.items()}
+    for ar in (articles or {}).get("articles") or []:
+        try:
+            pub = local_dt(ar.get("published") or ar.get("lastModified"))
+        except Exception:
+            continue
+        if (now - pub).total_seconds() > hours * 3600:
+            continue
+        cats = ar.get("categories") or []
+        side = next((ids[str(c.get("teamId"))] for c in cats if str(c.get("teamId")) in ids), None)
+        text = f"{ar.get('headline') or ''}. {ar.get('description') or ''}"
+        tl = text.lower()
+        if side is None:
+            side = next((s for s, t in teams.items() if (t.get("name") or "").split()[-1].lower() in tl), None)
+        if side is None:  # takım etiketi yoksa haberde geçen oyuncudan bul
+            side = next((s for s, ros in rosters.items() for _, nm in ros if nm and nm.lower() in tl), None)
+        if side is None:
+            continue
+        aids = {str(c.get("athleteId")) for c in cats if c.get("athleteId")}
+        who, pid = None, None
+        for pid_, nm in rosters.get(side, []):
+            last = (nm or "").split()[-1].lower()
+            if str(pid_) in aids or (nm and nm.lower() in tl) or (len(last) > 3 and f" {last} " in f" {tl} "):
+                who, pid = nm, str(pid_)
+                break
+        neg = any(w in tl for w in NEG)
+        pos = any(w in tl for w in POS)
+        durum = "⚠️ olumsuz" if neg and not pos else ("✅ dönüyor" if pos and not neg else "ℹ️ bilgi")
+        out.append({"Takım": teams[side].get("abbr") or teams[side].get("name"), "Başlık": ar.get("headline") or "",
+                    "Saat": f"{pub:%d.%m %H:%M}", "Oyuncu": who or "", "Durum": durum, "pid": pid, "side": side})
+    return out
+
+
+def apply_news(profiles, news):
+    """Olumsuz haberi olan ve raporda 'aktif' görünen oyuncuyu şüpheli say (oyuncu kuponlarına girmez)."""
+    flagged = {(n["side"], n["pid"]) for n in news if n["pid"] and n["Durum"].startswith("⚠️")}
+    for side, lst in profiles.items():
+        for p in lst:
+            if (side, p["id"]) in flagged and not is_out(p) and not is_doubt(p):
+                p["status"] = "questionable (habere göre)"
+    return profiles
 
 
 # ================================================================ oyuncu profili
