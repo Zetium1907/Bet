@@ -54,7 +54,10 @@ def soccer_kod(key):
 
 
 def _base(match, sport):
-    return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport, "ko": match.get("ko")}
+    if match.get("lam"):
+        register_match(match["id"], match["lam"], match.get("share"))
+    return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport, "ko": match.get("ko"),
+            "lam": match.get("lam"), "share": match.get("share")}
 
 
 def candidates(match, recs, extra, conf, sport="⚽", tstat=None, allow_asian=False):
@@ -121,15 +124,27 @@ def _greedy(pool, key, n, used=None, cond=lambda c: True):
     return sorted(best.values(), key=key, reverse=True)[:n]
 
 
-def kombine(pool):
+def _r(reg, pool, sel=None):
+    """Tutarlılık kaydı: önce seçilenleri ekle, sonra havuzu süz."""
+    if reg is None:
+        return pool
+    if sel:
+        reg.add(sel)
+    return reg.filter(pool)
+
+
+def kombine(pool, reg=None):
     """Profesyonel kombineler: yalnız gerçek oran, en fazla 2-3 maç, beklenen değeri pozitif."""
     out = []
+    pool = _r(reg, pool)
     v2 = _greedy(pool, lambda c: c["Değer"], 2, None, lambda c: _real(c))
     if len(v2) == 2:
         out.append(("2'li değer kombinesi", "Günün en değerli iki seçimi (farklı maçlar, ikisi de değer ≥ %5).", _combo(v2)))
+        pool = _r(reg, pool, v2)
     g2 = _greedy(pool, lambda c: c["p"], 2, None, lambda c: _real(c, 0.0) and c["p"] >= 0.62)
     if len(g2) == 2:
         out.append(("Güvenli 2'li", "Olasılığı en yüksek, beklenen değeri eksi olmayan iki seçim.", _combo(g2)))
+        pool = _r(reg, pool, g2)
     v3 = _greedy(pool, lambda c: c["Değer"], 3, None, lambda c: _real(c, 0.07))
     if len(v3) == 3:
         out.append(("3'lü değer kombinesi", "Üç seçim de değer ≥ %7. Daha riskli, daha yüksek oran.", _combo(v3)))
@@ -203,13 +218,15 @@ STAT_GROUPS = [("Korner kuponu", ("corners",)), ("Kart kuponu", ("cards",)), ("�
                ("Kaleci kurtarışı kuponu", ("saves",))]
 
 
-def stat_coupons(pool, n=4):
+def stat_coupons(pool, n=4, reg=None):
     out = []
     for title, kats in STAT_GROUPS:
+        pool = _r(reg, pool)
         cand = [c for c in pool if c.get("Tür") == "ist" and c.get("kat") in kats and 0.68 <= c["p"] <= 0.93 and c["Oran"] >= 1.15]
         sel = _greedy(cand, lambda c: c["p"] * (0.8 + 0.2 * c["Güven"]) + 0.03 * c["Oran"], n)
         if len(sel) >= 2:
             out.append((title, _combo(sel)))
+            _r(reg, pool, sel)
     return out
 
 
@@ -235,8 +252,8 @@ def _hit(c):
         return 0.5
 
 
-def prop_coupons(pool):
-    props = [c for c in pool if c.get("Tür") == "prop"]
+def prop_coupons(pool, reg=None):
+    props = [c for c in _r(reg, pool) if c.get("Tür") == "prop"]
     out, used = [], set()
     g = _pick_props([c for c in props if c["p"] >= 0.66 and _hit(c) >= 0.7], lambda c: c["p"] + 0.2 * _hit(c), 3)
     if len(g) >= 2:
@@ -254,3 +271,185 @@ def prop_coupons(pool):
         if len(v) >= 3:
             out.append(("Yüksek oranlı oyuncu kuponu", "5 seçimlik, daha yüksek toplam oran.", _combo(v)))
     return out
+
+
+# =================================================================== TUTARLILIK
+# Her maç için gol dağılımı yarı yarı modellenir (ilk yarı / ikinci yarı, ev / dep). İki seçimin birlikte tutma
+# olasılığı P(A∩B), bağımsız olsalardı beklenecek P(A)·P(B)'den belirgin düşükse seçimler birbirine TERS'tir
+# (ör. "3.5 Alt" ile "iki yarı da 1.5 Üst"). Bir maç için bir kez yön seçildiyse, sonraki kuponlar o yöne ters
+# seçim alamaz. İstatistik pazarları (şut/korner) ve NBA için yön kuralları kullanılır.
+MATCH = {}  # mid -> {"lam": (lh, la), "share": ilk yarı payı}
+_GRID = {}
+
+
+def register_match(mid, lam, share=None):
+    if lam:
+        MATCH[mid] = {"lam": tuple(lam), "share": share or H1}
+        _GRID.pop(mid, None)
+
+
+def _grid(mid, sel=None):
+    if mid not in MATCH and sel and sel.get("lam"):
+        register_match(mid, sel["lam"], sel.get("share"))
+    if mid in _GRID:
+        return _GRID[mid]
+    m = MATCH.get(mid)
+    if not m:
+        return None
+    lh, la = m["lam"]
+    s = m["share"]
+    pois = lambda k, l: math.exp(-l) * l**k / math.factorial(k)
+    N = 6
+    ph1 = [pois(k, lh * s) for k in range(N)]
+    pa1 = [pois(k, la * s) for k in range(N)]
+    ph2 = [pois(k, lh * (1 - s)) for k in range(N)]
+    pa2 = [pois(k, la * (1 - s)) for k in range(N)]
+    g = [(ph1[a] * pa1[b] * ph2[c] * pa2[d], a, b, c, d) for a in range(N) for b in range(N) for c in range(N) for d in range(N)]
+    tot = sum(x[0] for x in g)
+    g = [(p / tot, a, b, c, d) for p, a, b, c, d in g if p > 1e-7]
+    _GRID[mid] = g
+    return g
+
+
+_SPC = {
+    "İY 0.5 Üst": lambda a, b, c, d: a + b >= 1, "İY 1.5 Üst": lambda a, b, c, d: a + b >= 2, "2Y 1.5 Üst": lambda a, b, c, d: c + d >= 2,
+    "İki yarıda da gol olur": lambda a, b, c, d: a + b >= 1 and c + d >= 1,
+    "İki yarı da 1.5 Üst": lambda a, b, c, d: a + b >= 2 and c + d >= 2,
+    "İY KG Var": lambda a, b, c, d: a >= 1 and b >= 1, "2Y KG Var": lambda a, b, c, d: c >= 1 and d >= 1,
+    "İki takım da iki yarıda gol atar": lambda a, b, c, d: min(a, b, c, d) >= 1,
+    "Ev iki yarıda da gol atar": lambda a, b, c, d: a >= 1 and c >= 1, "Dep iki yarıda da gol atar": lambda a, b, c, d: b >= 1 and d >= 1,
+    "2. yarı daha gollü": lambda a, b, c, d: c + d > a + b,
+    "KG Var & 2.5 Üst": lambda a, b, c, d: a + c >= 1 and b + d >= 1 and a + b + c + d >= 3,
+    "1 & 1.5 Üst": lambda a, b, c, d: a + c > b + d and a + b + c + d >= 2, "2 & 1.5 Üst": lambda a, b, c, d: b + d > a + c and a + b + c + d >= 2,
+}
+
+
+def goal_event(kod):
+    """Gol pazarı → (ilk yarı ev, ilk yarı dep, ikinci yarı ev, ikinci yarı dep) üzerinde koşul. Gol pazarı değilse None."""
+    if not kod:
+        return None
+    t = kod[0]
+    simple = {"1": lambda a, b, c, d: a + c > b + d, "X": lambda a, b, c, d: a + c == b + d, "2": lambda a, b, c, d: a + c < b + d,
+              "1X": lambda a, b, c, d: a + c >= b + d, "X2": lambda a, b, c, d: a + c <= b + d, "12": lambda a, b, c, d: a + c != b + d,
+              "KG Var": lambda a, b, c, d: a + c >= 1 and b + d >= 1, "KG Yok": lambda a, b, c, d: a + c == 0 or b + d == 0}
+    if t in simple:
+        return simple[t]
+    if t in ("Ü", "A"):
+        x = float(kod[1])
+        return (lambda a, b, c, d: a + b + c + d > x) if t == "Ü" else (lambda a, b, c, d: a + b + c + d < x)
+    if t == "SPC":
+        return _SPC.get(kod[1]) or simple.get(kod[1])
+    return None
+
+
+def _goal_dir(mid, f):
+    """Seçim tutarsa beklenen toplam gol nasıl değişir: +1 daha gollü, −1 daha az gollü, 0 nötr."""
+    g = _grid(mid)
+    if not g or not f:
+        return 0
+    pa = sum(p for p, *x in g if f(*x))
+    if pa <= 0:
+        return 0
+    e_all = sum(p * sum(x) for p, *x in g)
+    e_a = sum(p * sum(x) for p, *x in g if f(*x)) / pa
+    return 1 if e_a - e_all > 0.25 else (-1 if e_a - e_all < -0.25 else 0)
+
+
+def _stat_dir(kod):
+    if kod and kod[0] == "TS":
+        _, side, k, ou, ln = kod
+    elif kod and kod[0] == "MS":
+        _, k, ou, ln = kod
+    else:
+        return None
+    if k == "cards":
+        return 0
+    return 1 if ou == "Ü" else -1
+
+
+def _nba_dir(kod):
+    if not kod:
+        return None
+    if kod[0] == "TOT":
+        return 1 if kod[1] == "Ü" else -1
+    if kod[0] == "PP" and kod[2] in ("PTS", "PRA", "3PM"):
+        return 1 if kod[3] == "Üst" else -1
+    return None
+
+
+def conflict(a, b):
+    """İki seçim aynı maçta birbirine ters mi? (gerekçe metni ya da None)"""
+    if a["mid"] != b["mid"]:
+        return None
+    ka, kb = tuple(a.get("kod") or ()), tuple(b.get("kod") or ())
+    if ka == kb:
+        return None
+    if a["Spor"] == "🏀":
+        if ka and kb and ka[0] == "PP" and kb[0] == "PP" and ka[1] == kb[1] and ka[3] != kb[3]:
+            return "aynı oyuncu için üst ve alt"
+        da, db = _nba_dir(ka), _nba_dir(kb)
+        if da and db and da != db and "TOT" in (ka[0], kb[0]):
+            return "maç toplamı ile oyuncu sayısı ters yönde"
+        return None
+    fa, fb = goal_event(ka), goal_event(kb)
+    g = _grid(a["mid"], a) or _grid(b["mid"], b)
+    if fa and fb and g:
+        pa = sum(p for p, *x in g if fa(*x))
+        pb = sum(p for p, *x in g if fb(*x))
+        pab = sum(p for p, *x in g if fa(*x) and fb(*x))
+        if pa > 0 and pb > 0 and pab / (pa * pb) < 0.85:
+            return f"birlikte tutma ihtimali düşük (%{pab * 100:.0f})"
+        return None
+    da = _goal_dir(a["mid"], fa) if fa else _stat_dir(ka)
+    db = _goal_dir(b["mid"], fb) if fb else _stat_dir(kb)
+    if da and db and da != db:
+        return "biri gollü/baskılı, diğeri az gollü/sakin maç bekliyor"
+    return None
+
+
+class Consistency:
+    """Kuponlar arası maç yönü kaydı: bir maç için seçilen yöne ters seçim sonraki kuponlara giremez."""
+
+    def __init__(self):
+        self.chosen = {}
+
+    def ok(self, c):
+        return all(conflict(c, x) is None for x in self.chosen.get(c["mid"], []))
+
+    def add(self, sels):
+        for c in sels:
+            lst = self.chosen.setdefault(c["mid"], [])
+            if all(tuple(x.get("kod") or ()) != tuple(c.get("kod") or ()) for x in lst):
+                lst.append(c)
+
+    def filter(self, pool):
+        return [c for c in pool if self.ok(c)]
+
+
+def scenario(lam, probs):
+    """Maçın model senaryosu: gol seviyesi, taraf ve karşılıklı gol."""
+    tot = sum(lam)
+    lvl = "düşük gollü" if tot < 2.3 else ("orta gollü" if tot <= 2.9 else "yüksek gollü")
+    d = probs["1"] - probs["2"]
+    side = "ev sahibi net favori" if d > 0.25 else "ev sahibi hafif favori" if d > 0.08 else \
+        "deplasman net favori" if d < -0.25 else "deplasman hafif favori" if d < -0.08 else "dengeli"
+    return {"tot": tot, "level": lvl, "side": side, "btts": probs["KG Var"],
+            "text": f"{lvl} (beklenen {tot:.1f} gol), {side}, karşılıklı gol %{probs['KG Var'] * 100:.0f}"}
+
+
+def scenario_fit(sel, scen):
+    """Seçim maç senaryosuyla uyumlu mu? → '✓' / '⚠️ ters' / ''"""
+    if sel.get("Spor") != "⚽" or not scen:
+        return ""
+    kod = tuple(sel.get("kod") or ())
+    f = goal_event(kod)
+    d = _goal_dir(sel["mid"], f) if f else _stat_dir(kod)
+    want = 1 if scen["tot"] > 2.9 else (-1 if scen["tot"] < 2.3 else 0)
+    if d and want and d != want:
+        return "⚠️ ters"
+    t = kod[0] if kod else ""
+    if "net favori" in scen["side"]:
+        fav_home = scen["side"].startswith("ev")
+        if (fav_home and t in ("2", "X2")) or (not fav_home and t in ("1", "1X")):
+            return "⚠️ ters"
+    return "✓"
