@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v14"
-REQUIRED = {"espn": "v11", "soccer": "v14", "nba": "v11", "coupons": "v13", "results": "v11", "extra": "v14", "ledger": "v11"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v15"
+REQUIRED = {"espn": "v15", "soccer": "v15", "nba": "v15", "coupons": "v15", "results": "v11", "extra": "v14", "ledger": "v11"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -70,6 +70,9 @@ background:linear-gradient(135deg,#163a7a 0%,#0f2a5c 55%,#081a3a 100%);border:1p
 [data-testid="stTabs"] button[aria-selected="true"]{background:rgba(255,214,10,.12)}
 [data-testid="stVerticalBlockBorderWrapper"]{border-radius:16px!important;border-color:var(--line)!important;
 background:linear-gradient(180deg,rgba(22,58,122,.55),rgba(15,42,92,.35))}
+.card{border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin:.4rem 0;background:linear-gradient(180deg,var(--navy3),var(--navy2))}
+.card.must{border:2px solid var(--grn);box-shadow:0 0 0 3px rgba(46,226,122,.15)}
+.card .mh{font-size:1.08rem;font-weight:800;color:var(--grn)}.card .ms{font-size:.86rem;opacity:.9;margin-top:3px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin:.45rem 0 .9rem}
 .kpi{border:1px solid var(--line);background:linear-gradient(180deg,var(--navy3),var(--navy2));border-radius:14px;padding:9px 11px}
 .kpi b{display:block;font-size:1.28rem;line-height:1.2;font-weight:800;color:var(--grn)!important;font-variant-numeric:tabular-nums}
@@ -688,6 +691,11 @@ def soccer_live_tab():
                 continue
             s = soccer.live_state(S)
             h = ss.hist.setdefault(f"s{e['id']}", [])
+            if not h:
+                try:
+                    h.extend(soccer.backfill(S, s))  # maç ortasında açıldıysa geçmişi anlatımdan kur
+                except Exception:
+                    pass
             soccer.update_history(h, s)
             books = espn.espn_odds_list(S)
             if ss.pre_lam.get(e["id"]) is None and f"q{e['id']}" not in ss.pre_lam:
@@ -766,7 +774,8 @@ def c_team_profiles(tid, inj_items, kickoff):
     inj = dict(inj_items)
     ros = espn.nba_roster(tid)
     logs = espn.pmap(lambda a: espn.nba_gamelog(a.get("id")), ros, workers=10)
-    return [nba.profile(a, lg, inj.get(str(a.get("id"))), kickoff) for a, lg in zip(ros, logs)]
+    return [nba.profile(a, lg, inj.get(str(a.get("id"))) or inj.get(nba.nkey(a.get("displayName"))), kickoff)
+            for a, lg in zip(ros, logs)]
 
 
 @st.cache_data(ttl=240, show_spinner=False)
@@ -775,15 +784,24 @@ def c_nba_analysis(ev, mw, key, nonce):
     if not S:
         raise DataError("Maç ayrıntısı bulunamadı.")
     T, comp = nba.game_teams(S, ev)
-    inj = nba.injuries(S)
+    try:  # lig geneli sakatlık raporu maç özetinden daha sık güncellenir
+        inj = nba.merge_injuries(nba.injuries(S), nba.league_injuries(espn.nba_injuries_all()))
+    except Exception:
+        inj = nba.injuries(S)
     ko = espn.local_dt(comp.get("date") or ev["date"])
     profiles = {side: c_team_profiles(T[side]["id"], tuple(sorted(inj.get(T[side]["id"], {}).items())), ko) for side in ("home", "away")}
+    try:  # son 48 saatin haberleri: olumsuz haberi olan oyuncu şüpheli sayılır
+        news = nba.team_news(espn.nba_news(), T, {s_: [(p["id"], p["name"]) for p in profiles[s_]] for s_ in ("home", "away")})
+        profiles = nba.apply_news(profiles, news)
+    except Exception:
+        news = None
     books = espn.espn_odds_list(S, ev) + (espn.oddsapi_nba_books(key, T["home"]["name"], T["away"]["name"], ko) if key else [])
     g = nba.analyze_game(ev, S, espn.nba_standings(), books, profiles, mw)
     lines = espn.oddsapi_nba_props(key, T["home"]["name"], T["away"]["name"], ko) if key else {}
     props = nba.player_props(g, profiles, lines)
     espn.record_odds(ev["id"], books)
     return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines), "steam": espn.steam(ev["id"], books),
+            "news": news,
             "eid": ev["id"],
             "margins": [(b["bm"], espn.margin(b)) for b in books if espn.margin(b) is not None]}
 
@@ -829,6 +847,18 @@ def show_nba(d):
     kpis([("Beklenen skor (Ev – Dep)", f"{g['exp'][0]:.0f} – {g['exp'][1]:.0f}"), (f"🏠 {H['abbr']} kazanır", pct(g["p_home"])),
           (f"✈️ {A['abbr']} kazanır", pct(1 - g["p_home"])), ("Handikap", f"{H['abbr']} {g['spread']:+g}" if g["spread"] is not None else "—"),
           ("Toplam çizgi", f"{g['total']:g}" if g["total"] else "—"), ("Beklenen toplam", f"{g['mu_t']:.0f}")])
+    nw = d.get("news")
+    if nw is not None:
+        bad = [n for n in nw if n["Durum"].startswith("⚠️")]
+        with st.expander(f"📰 Son 48 saatin haberleri ({len(nw)} haber" + (f", {len(bad)} olumsuz" if bad else "") + ")", expanded=bool(bad)):
+            if nw:
+                st.dataframe(pd.DataFrame([{k: n[k] for k in ("Durum", "Takım", "Oyuncu", "Başlık", "Saat")} for n in nw]),
+                             hide_index=True, width="stretch")
+                st.caption("Olumsuz haberi olan ve raporda hâlâ aktif görünen oyuncu 'şüpheli' sayılır ve oyuncu kuponlarına alınmaz.")
+            else:
+                st.write("İki takımla ilgili son 48 saatte haber yok.")
+    else:
+        st.caption("Haberler alınamadı; maç öncesi sakatlıkları sitede kontrol edin.")
     st.markdown("#### Maç bahisleri")
     if g["recs"]:
         st.dataframe(rec_table(g["recs"]), hide_index=True, width="stretch")
@@ -1008,7 +1038,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             m = {"id": e["id"], "lg": "nba", "label": lbl, "time": f"{g['kickoff']:%H:%M}", "ko": e.get("date")}
             pool += coupons.candidates(m, g["recs"], None, 0.6, "🏀")
             if d:
-                pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2])
+                pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2 and "durumu:" not in (r.get("Not") or "")])
     return pool, n, errs, hot
 
 
@@ -1023,22 +1053,38 @@ def c_day_bundle(day, lgs, mw, key, with_nba, with_props, bucket):
 
 
 def build_bundle(pool):
-    """Kuponları öncelik sırasıyla kurar; bir maç için seçilen yöne ters seçim sonraki kuponlara giremez."""
+    """Kuponları öncelik sırasıyla kurar; bir maç için seçilen yöne ters seçim sonraki kuponlara giremez.
+    Futbol ve NBA kuponları ayrı kurulur (karışık kupon yok)."""
     reg = coupons.Consistency()
-    top = coupons.top_picks(pool)
+    scen_cache = {}
+
+    def fit(x):
+        if not x.get("lam"):
+            return ""
+        if x["mid"] not in scen_cache:
+            scen_cache[x["mid"]] = coupons.scenario(x["lam"], soccer.market_probs(soccer.score_matrix(*x["lam"])))
+        return coupons.scenario_fit(x, scen_cache[x["mid"]])
+    israr = coupons.must_play(pool, fit)
+    reg.add(israr)
+    top = coupons.top_picks(reg.filter(pool))
     reg.add(top)
-    kom = coupons.kombine(pool, reg)
+    foot = [x for x in pool if x["Spor"] == "⚽"]
+    nbap = [x for x in pool if x["Spor"] == "🏀"]
+    kom = coupons.kombine(foot, reg)
     for _, _, k in kom:
         reg.add(k["secimler"])
-    stat = coupons.stat_coupons(pool, reg=reg)
+    kom_n = coupons.kombine(nbap, reg)
+    for _, _, k in kom_n:
+        reg.add(k["secimler"])
+    stat = coupons.stat_coupons(foot, reg=reg)
     for _, k in stat:
         reg.add(k["secimler"])
-    props = coupons.prop_coupons(pool, reg)
+    props = coupons.prop_coupons(nbap, reg)
     for _, _, k in props:
         reg.add(k["secimler"])
     system = []
     for m in ("karma", "ozel", "surpriz"):
-        sc = coupons.system_coupon(reg.filter(pool), m)
+        sc = coupons.system_coupon(reg.filter(foot), m)
         if sc:
             reg.add(sc["secimler"])
         system.append((m, sc))
@@ -1050,7 +1096,8 @@ def build_bundle(pool):
             scen[mid] = {"Maç": f"{c0['Saat']} {c0['Maç']}", "Senaryo": sc_["text"], "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
         else:
             scen[mid] = {"Maç": f"{c0['Spor']} {c0['Saat']} {c0['Maç']}", "Senaryo": "", "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
-    return {"top": top, "kombine": kom, "stat": stat, "props": props, "system": system, "scen": list(scen.values())}
+    return {"israr": israr, "top": top, "kombine": kom, "kombine_nba": kom_n, "stat": stat, "props": props, "system": system,
+            "scen": list(scen.values())}
 
 
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
@@ -1113,60 +1160,139 @@ def system_box(mode, sc, unit, graded=None):
                 st.caption("≈ oranlar tahminidir (adil oranın %90'ı). Sitede oran \"Adil oran\"dan yüksekse seçim değerlidir.")
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def c_nba_digest():
+    """Günün NBA haber ve sakatlık özeti (tüm takımlar)."""
+    rows = []
+    try:
+        for t in (espn.nba_injuries_all() or {}).get("injuries") or []:
+            for i in t.get("injuries") or []:
+                stt = (i.get("status") or "").lower()
+                if any(w in stt for w in nba.OUT + nba.DOUBT):
+                    rows.append({"Takım": t.get("displayName") or "", "Oyuncu": (i.get("athlete") or {}).get("displayName") or "",
+                                 "Durum": i.get("status") or "", "Not": (i.get("shortComment") or "")[:140]})
+    except Exception:
+        pass
+    heads = []
+    try:
+        now = datetime.now(TZ)
+        for ar in (espn.nba_news() or {}).get("articles") or []:
+            pub = espn.local_dt(ar.get("published") or ar.get("lastModified"))
+            if (now - pub).total_seconds() <= 36 * 3600:
+                heads.append({"Saat": f"{pub:%d.%m %H:%M}", "Başlık": ar.get("headline") or ""})
+    except Exception:
+        pass
+    return rows, heads[:15]
+
+
+def nba_news_box():
+    rows, heads = c_nba_digest()
+    with st.expander(f"📰 NBA son haberler ve sakatlık raporu ({len(rows)} oyuncu oynamayacak/şüpheli)", expanded=False):
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        else:
+            st.write("Sakatlık raporu alınamadı.")
+        if heads:
+            st.markdown("**Son 36 saatin başlıkları**")
+            st.dataframe(pd.DataFrame(heads), hide_index=True, width="stretch")
+        st.caption("Rapor ve haberler 10 dakikada bir yenilenir. 'Out' oyuncular modelden çıkarılır, kalan oyuncuların payı artırılır; "
+                   "şüpheli ya da olumsuz haberi olan oyuncular oyuncu kuponlarına alınmaz. Maç saatine yakın son kararları sitede de kontrol edin.")
+
+
+def singles_table(sel, R, key):
+    rows = []
+    for x in sel:
+        r = {"Bahis": star_mark(x["Bahis"], x.get("Yıldız")), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
+             "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])), "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}",
+             "Site": x["Site"]}
+        if R is not None:
+            r = {"Sonuç": results.ICON[results.settle(x, R.get(x["mid"]))], **r}
+        rows.append(r)
+    st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
+    if R is None:
+        add_bet_ui(key, sel)
+
+
+def show_israr(b, R):
+    st.markdown("### 💎 Israrla önerdiğim bahisler")
+    sel = b.get("israr") or []
+    if not sel:
+        st.markdown("<div class='card'>Bugün tüm süzgeçleri geçen bahis yok. Israrla önerebileceğim bir şey yoksa "
+                    "<b>oynamamak en doğru karardır</b>; aşağıdaki seçimler daha zayıf güvenle verilir.</div>", unsafe_allow_html=True)
+        return
+    for x in sel:
+        res = f" · {results.ICON[results.settle(x, R.get(x['mid']))]}" if R is not None else ""
+        why = [f"değer %{x['Değer'] * 100:+.0f}", f"olasılık %{x['p'] * 100:.0f}", f"analiz güveni %{(x.get('Güven') or 0) * 100:.0f}"]
+        if x["Spor"] == "⚽":
+            why.append("maç senaryosuyla uyumlu")
+        st.markdown(f"<div class='card must'><div class='mh'>💎 {html.escape(x['Bahis'])} @ <b>{x['Oran']:.2f}</b>{res}</div>"
+                    f"<div class='ms'>{x['Spor']} {html.escape(x['Saat'])} {html.escape(x['Maç'])} · {html.escape(x['Site'] or '')}</div>"
+                    f"<div class='ms'>Neden: {' · '.join(why)} · önerilen tutar {tl(kelly(x['p'], x['Oran']))}</div></div>",
+                    unsafe_allow_html=True)
+    if R is None:
+        add_bet_ui("israr", sel, "➕ Israrlı öneriyi deftere ekle")
+    st.caption("Süzgeç: gerçek oran, değer %6–25, tutma olasılığı ≥ %45, analiz güveni yüksek (futbol ≥ %70), futbolda gol/taraf "
+               "senaryosuyla aynı yönde, her maçtan tek seçim. Yine de hiçbir bahis kesin değildir; tutarı kasanın %1-3'ünde tutun.")
+
+
 def show_bundle(b, unit, results_map=None):
     R = results_map
-    if b.get("scen") and R is None:
-        with st.expander("🧭 Maç senaryoları — her maç için tüm kuponlardaki seçimler aynı yönde", expanded=False):
-            st.dataframe(green(pd.DataFrame(b["scen"]), ("Kuponlardaki seçimler",)), hide_index=True, width="stretch")
-            st.caption("Bir maç için bir kuponda seçilen yöne (ör. az gollü) ters bir seçim (ör. iki yarı da 1.5 üst) başka bir kupona "
-                       "alınmaz. Böylece aynı maçta kendi kendinizle çelişen bahis oynamazsınız.")
-    st.markdown("#### Tekli değer bahisleri (ana öneri)")
-    if b["top"]:
-        rows = []
-        for x in b["top"]:
-            r = {"Bahis": star_mark(x["Bahis"], x.get("Yıldız")), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
-                 "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])), "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}",
-                 "Site": x["Site"]}
-            if R is not None:
-                r = {"Sonuç": results.ICON[results.settle(x, R.get(x["mid"]))], **r}
-            rows.append(r)
-        st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
-        if R is None:
-            add_bet_ui("day", b["top"])
-        st.caption("Yalnız gerçek oranlı ve değeri en az %5 olan seçimler. Profesyoneller ağırlıklı olarak tekli oynar; "
-                   "tutar kasanıza göre kesirli Kelly'dir. Değer, oynadığınız sitenin oranına göre değişir: sitedeki oran "
-                   "buradakinden düşükse değer azalır.")
+    show_israr(b, R)
+    st.caption(f"Aşağıda {'⚽ futbol' if sport.startswith('⚽') else '🏀 NBA'} kuponları var; diğeri için en üstteki spor seçimini değiştirin.")
+    if sport.startswith("⚽"):
+        if b.get("scen") and R is None:
+            with st.expander("🧭 Maç senaryoları — her maç için tüm kuponlardaki seçimler aynı yönde", expanded=False):
+                st.dataframe(green(pd.DataFrame(b["scen"]), ("Kuponlardaki seçimler",)), hide_index=True, width="stretch")
+                st.caption("Bir maç için bir kuponda seçilen yöne ters bir seçim başka bir kupona alınmaz.")
+        st.markdown("#### Tekli değer bahisleri")
+        sel = [x for x in b["top"] if x["Spor"] == "⚽"]
+        if sel:
+            singles_table(sel, R, "dayf")
+            st.caption("Gerçek oranlı, değeri en az %5. Tutar kasanıza göre kesirli Kelly. Sitedeki oran düşükse değer azalır.")
+        else:
+            st.write("Bugün futbolda değeri %5'i geçen seçim yok.")
+        st.markdown("#### Profesyonel kombineler (en fazla 2-3 maç)")
+        if not b["kombine"]:
+            st.write("Kurallara uyan (gerçek oran, pozitif değer) kombine yok.")
+        for name, desc, k in b["kombine"]:
+            combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
+        with st.expander("🎲 Eğlence kuponları — tahmini oran, beklenen değer çoğu zaman eksi", expanded=R is not None):
+            st.caption("Oranlar tahminidir (≈) ya da çok seçim marjı katlar; küçük tutarla, eğlence için.")
+            st.markdown("##### İstatistik kuponları (korner · kart · şut · kurtarış)")
+            if not b["stat"]:
+                st.write("Takım istatistiği bulunan yeterli maç yok.")
+            for name, k in b["stat"]:
+                combo_box(name, "", k, unit, results.grade_combo(k, R) if R is not None else None)
+            st.markdown("##### 10 maçlık sistem kuponları")
+            st.caption("Sistem k/10: herhangi k seçim tutarsa kazanır; her k'lı kombinasyon ayrı kupondur. Maliyet = kupon sayısı × birim.")
+            for mode, sc in b["system"]:
+                system_box(mode, sc, unit, results.grade_system(sc, R, unit) if (R is not None and sc) else None)
     else:
-        st.write("Bugün değeri %5'i geçen gerçek oranlı seçim yok. Bahis yapmamak da bir karardır.")
-
-    st.markdown("#### Profesyonel kombineler (en fazla 2-3 maç)")
-    if not b["kombine"]:
-        st.write("Kurallara uyan (gerçek oran, pozitif değer) kombine yok.")
-    for name, desc, k in b["kombine"]:
-        combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
-
-    with st.expander("🎲 Eğlence kuponları — tahmini oran, beklenen değer çoğu zaman eksi", expanded=R is not None):
-        st.caption("Bu kuponlarda oranlar tahminidir (≈) ya da çok seçim marjı katlar. Uzun vadede kaybettirmesi beklenir; "
-                   "küçük tutarla, eğlence için.")
-        st.markdown("##### İstatistik kuponları (korner · kart · şut · kurtarış)")
-        if not b["stat"]:
-            st.write("Takım istatistiği bulunan yeterli maç yok.")
-        for name, k in b["stat"]:
-            combo_box(name, "", k, unit, results.grade_combo(k, R) if R is not None else None)
-        st.markdown("##### NBA oyuncu kuponları")
+        if R is None:
+            nba_news_box()
+        st.markdown("#### 🏀 Tekli değer bahisleri")
+        sel = [x for x in b["top"] if x["Spor"] == "🏀"]
+        if sel:
+            singles_table(sel, R, "dayn")
+        else:
+            st.write("Bugün NBA'de değeri %5'i geçen seçim yok.")
+        st.markdown("#### 🏀 NBA kombineleri")
+        kn = b.get("kombine_nba") or []
+        if not kn:
+            st.write("Kurallara uyan NBA kombinesi yok.")
+        for name, desc, k in kn:
+            combo_box("🏀 " + name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
+        st.markdown("#### 🏀 Oyuncu kuponları")
         if not b["props"]:
             st.write("Uygun oyuncu seçimi yok.")
         for name, desc, k in b["props"]:
             combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
-        st.markdown("##### 10 maçlık sistem kuponları")
-        st.caption("Sistem k/10: herhangi k seçim tutarsa kazanır; her k'lı kombinasyon ayrı kupondur. Maliyet = kupon sayısı × birim.")
-        for mode, sc in b["system"]:
-            system_box(mode, sc, unit, results.grade_system(sc, R, unit) if (R is not None and sc) else None)
+        st.caption("Haberlerde 'oynamayacak / şüpheli' görünen oyuncular kuponlara alınmaz.")
 
 
 def all_selections(b):
-    sel = list(b["top"])
-    for _, _, k in b["kombine"] + b["props"]:
+    sel = list(b["top"]) + list(b.get("israr") or [])
+    for _, _, k in b["kombine"] + b["props"] + (b.get("kombine_nba") or []):
         sel += k["secimler"]
     for _, k in b["stat"]:
         sel += k["secimler"]
