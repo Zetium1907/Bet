@@ -40,6 +40,7 @@ SOCCER = {
     "uefa.europa.conf": "Konferans Ligi",
     "ger.1": "Bundesliga",
     "fra.1": "Ligue 1",
+    "ned.1": "Eredivisie",
 }
 CUPS = {"uefa.champions", "uefa.europa", "uefa.europa.conf"}
 ODDS_SPORT = {
@@ -52,6 +53,7 @@ ODDS_SPORT = {
     "uefa.europa.conf": "soccer_uefa_europa_conference_league",
     "ger.1": "soccer_germany_bundesliga",
     "fra.1": "soccer_france_ligue_one",
+    "ned.1": "soccer_netherlands_eredivisie",
 }
 
 
@@ -483,6 +485,7 @@ LEAGUE_NAME_SLUG = [
     ("efl cup", "eng.league_cup"), ("copa del rey", "esp.copa_del_rey"), ("coppa italia", "ita.coppa_italia"),
     ("turkish cup", "tur.cup"), ("türkiye kupası", "tur.cup"), ("2. bundesliga", "ger.2"), ("bundesliga", "ger.1"),
     ("dfb pokal", "ger.dfb_pokal"), ("ligue 1", "fra.1"), ("coupe de france", "fra.coupe_de_france"),
+    ("eredivisie", "ned.1"), ("knvb", "ned.cup"),
 ]
 
 
