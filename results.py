@@ -94,7 +94,20 @@ def settle(sel, res):
         if t in simple:
             return simple[t]
         if t in ("Ü", "A"):
-            r = _ou(tot, t, k[1])
+            line = float(k[1])
+            if round(line * 4) % 2 == 1:  # çeyrek çizgi (2.25, 2.75): yarı yarıya iki bahis
+                a_, b_ = _ou(tot, t, line - 0.25), _ou(tot, t, line + 0.25)
+                res = sorted([a_, b_], key=lambda x: {True: 2, None: 1, False: 0}[x])
+                if res == [True, True]:
+                    return True
+                if res == [False, False]:
+                    return False
+                if res == [None, True]:
+                    return "yarım kazanç"
+                if res == [False, None]:
+                    return "yarım kayıp"
+                return "iade"
+            r = _ou(tot, t, line)
             return "iade" if r is None else r
         if t == "SPC":
             name = k[1]
@@ -161,7 +174,12 @@ def fetch_results(selections):
     return dict(espn.pmap(one, list(jobs.items()), workers=8))
 
 
-ICON = {True: "✅", False: "❌", "iade": "↩️", None: "⏳"}
+ICON = {True: "✅", False: "❌", "iade": "↩️", None: "⏳", "yarım kazanç": "✅½", "yarım kayıp": "❌½"}
+
+
+def leg_factor(res, odd):
+    """Bir ayağın kupona katkısı (oran çarpanı)."""
+    return {True: odd, "iade": 1.0, "yarım kazanç": (odd + 1) / 2, "yarım kayıp": 0.5}.get(res, 0.0)
 
 
 def grade_combo(combo, results):
