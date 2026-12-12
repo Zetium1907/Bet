@@ -4,7 +4,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v12"
 
 import json
 import math
@@ -37,11 +37,25 @@ def _lock(name):
         return _LOCKS.setdefault(name, threading.Lock())
 
 
-def once(fn):
-    """Aynı lig için eşzamanlı istekleri tek indirmeye indirger."""
+_MEM = {}
+
+
+def once(fn, ttl=1800):
+    """Aynı lig için eşzamanlı istekleri tek indirmeye indirger ve sonucu 30 dk bellekte tutar
+    (her analizde diskten büyük dosya okuyup ayrıştırmamak için)."""
     def w(lg, *a, **k):
+        key = (fn.__name__, lg)
+        hit = _MEM.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
         with _lock(f"{fn.__name__}:{lg}"):
-            return fn(lg, *a, **k)
+            hit = _MEM.get(key)
+            if hit and time.time() - hit[0] < ttl:
+                return hit[1]
+            r = fn(lg, *a, **k)
+            if r is not None:
+                _MEM[key] = (time.time(), r)
+            return r
     w.__name__ = fn.__name__
     return w
 
@@ -204,6 +218,7 @@ def _w(iso, half_life=120):
     return 0.5 ** (days / half_life)
 
 
+@once
 def referee_table(lg):
     rows = league_scan(lg) or []
     tab, tot_c, tot_n, tot_f = {}, 0.0, 0, 0.0
@@ -536,6 +551,7 @@ def absence_factor(abs_list):
 
 
 # ======================================================== lig beraberlik eğilimi (Dixon-Coles rho)
+@once
 def league_rho(lg):
     """Ligin gerçek beraberlik oranına göre düşük skor düzeltmesi. Az veri varsa standart -0.06'ya çekilir."""
     rows = [r for r in (league_scan(lg) or []) if r.get("hg") is not None]
