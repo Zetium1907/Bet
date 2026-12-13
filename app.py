@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v15"
-REQUIRED = {"espn": "v15", "soccer": "v15", "nba": "v15", "coupons": "v15", "results": "v11", "extra": "v14", "ledger": "v11"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v16"
+REQUIRED = {"espn": "v15", "soccer": "v16", "nba": "v15", "coupons": "v15", "results": "v16", "extra": "v16", "ledger": "v16"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -212,7 +212,8 @@ def add_bet_ui(key, picks, title="➕ Oynadığım bahsi deftere ekle"):
     with st.expander(title):
         with st.form(f"bf{key}", clear_on_submit=False, border=False):
             i = st.selectbox("Bahis", range(len(picks)), key=f"bp{key}",
-                             format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}")
+                             format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}"
+                             + (f" · asgari {ledger.min_odds(picks[j]['p']):.2f}" if picks[j].get("p") else ""))
             c = st.columns(2)
             odd = c[0].number_input("Oynadığınız oran (boş bırakırsanız önerilen oran)", min_value=0.0, value=0.0, step=0.05,
                                     key=f"bo{key}", help="Sitenizdeki oranı yazın; kâr/zarar buna göre hesaplanır.")
@@ -225,6 +226,10 @@ def add_bet_ui(key, picks, title="➕ Oynadığım bahsi deftere ekle"):
             ss.bets.append(ledger.new_bet([p], o, stake))
             save_bets()
             st.success(f"Eklendi: {p['Bahis']} @ {o:.2f}, {stake:.0f} TL. Maç bitince sonuç kendiliğinden işlenir.")
+            mo = ledger.min_odds(p.get("p"))
+            if mo and o < mo:
+                st.warning(f"Dikkat: {o:.2f} oran asgari oranın ({mo:.2f}) altında. Model olasılığı %{p['p'] * 100:.0f}; bu oranla beklenen "
+                           f"getiri {(p['p'] * o - 1) * 100:+.0f}%. Uzun vadede kaybettiren bahis türü budur.")
 
 
 def add_combo_ui(key, legs, odds):
@@ -346,6 +351,7 @@ def rec_table(recs, value_col=True, scen=None, mid=None, lam=None):
                      **({"Senaryo": fit} if fit is not None else {}),
                      "Oran": f"{r['En iyi oran']:.2f}",
                      "Olasılık": pct(r["Olasılık"]), "Değer": f"{r['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(r["Olasılık"], r["En iyi oran"])),
+                     "Asgari oran": f"{ledger.min_odds(r['Olasılık']):.2f}" if r["Olasılık"] else "—",
                      "Adil oran": f"{r['Adil oran']:.2f}" if r.get("Adil oran") else "—", "Site": r["Site"]})
     return green(pd.DataFrame(rows))
 
@@ -437,7 +443,12 @@ def soccer_analysis_raw(ev, mw, key):
             rho = extra.league_rho(lg)
         except Exception:
             dc = h1s = rho = None
-    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc, rho)
+    try:
+        elo = extra.elo_pair(lg, T["home"]["name"], T["away"]["name"])
+    except Exception:
+        elo = None
+    res = soccer.analyze(ev, S, stand, books, wx, mw, prev, xg, absn, ref, dc, rho, elo)
+    res["elo"] = elo
     res["h1_share"] = h1s
     res["eid"], res["lg"] = eid, lg
     res["xg"], res["absn"], res["ref"] = xg, absn, ref
@@ -1202,7 +1213,8 @@ def nba_news_box():
 def singles_table(sel, R, key):
     rows = []
     for x in sel:
-        r = {"Bahis": star_mark(x["Bahis"], x.get("Yıldız")), "Oran": f"{x['Oran']:.2f}", "Olasılık": pct(x["p"]),
+        r = {"Bahis": star_mark(x["Bahis"], x.get("Yıldız")), "Oran": f"{x['Oran']:.2f}", "Asgari oran": f"{ledger.min_odds(x['p']):.2f}",
+             "Olasılık": pct(x["p"]),
              "Değer": f"{x['Değer'] * 100:+.1f}%", "Tutar": tl(kelly(x["p"], x["Oran"])), "Maç": f"{x['Spor']} {x['Saat']} {x['Maç']}",
              "Site": x["Site"]}
         if R is not None:
@@ -1227,7 +1239,8 @@ def show_israr(b, R):
             why.append("maç senaryosuyla uyumlu")
         st.markdown(f"<div class='card must'><div class='mh'>💎 {html.escape(x['Bahis'])} @ <b>{x['Oran']:.2f}</b>{res}</div>"
                     f"<div class='ms'>{x['Spor']} {html.escape(x['Saat'])} {html.escape(x['Maç'])} · {html.escape(x['Site'] or '')}</div>"
-                    f"<div class='ms'>Neden: {' · '.join(why)} · önerilen tutar {tl(kelly(x['p'], x['Oran']))}</div></div>",
+                    f"<div class='ms'>Neden: {' · '.join(why)} · önerilen tutar {tl(kelly(x['p'], x['Oran']))}</div>"
+                    f"<div class='ms'><b>Sitenizde oran en az {ledger.min_odds(x['p']):.2f} değilse oynamayın.</b></div></div>",
                     unsafe_allow_html=True)
     if R is None:
         add_bet_ui("israr", sel, "➕ Israrlı öneriyi deftere ekle")
@@ -1393,7 +1406,17 @@ def book_tab():
           ("Yatırılan", tl(s["stake"])), ("Dönen", tl(s["back"])), ("Net kâr / zarar", f"{s['net']:+,.0f} TL".replace(",", ".")),
           ("ROI", f"{s['roi'] * 100:+.1f}%" if s["roi"] is not None else "—"),
           ("Beklenen kâr (model)", f"{s['exp']:+,.0f} TL".replace(",", ".")),
-          ("Ortalama CLV", f"{s['clv'] * 100:+.1f}%" if s["clv"] is not None else "—")])
+          ("Sizin CLV", f"{s['clv'] * 100:+.1f}%" if s["clv"] is not None else "—"),
+          ("Öneri CLV (uygulama)", f"{s['mclv'] * 100:+.1f}%" if s.get("mclv") is not None else "—")])
+    drows, notes = ledger.diagnose(bets)
+    if notes:
+        with st.container(border=True):
+            st.markdown("#### 🩺 Teşhis: kâr neden gelmiyor?")
+            for ic, t in notes:
+                st.markdown(f"{ic} {t}")
+            st.caption("CLV: oynadığınız oranın maç başlamadan önceki son orana göre farkı. Pozitifse piyasayı yeniyorsunuz demektir; "
+                       "kısa vadeli kâr/zarardan çok daha güvenilir başarı ölçüsüdür. 'Öneri CLV' uygulamanın gösterdiği oranla, "
+                       "'Sizin CLV' sizin oynadığınız oranla hesaplanır: ikisi arasındaki fark sitenizin oran farkıdır.")
     st.caption("Beklenen kâr: modelin olasılıklarına göre bu bahislerden ortalama beklenen kazanç. Gerçek kâr bunun etrafında "
                "dalgalanır; ikisi uzun vadede birbirine yaklaşmıyorsa model ya da oran seçimi gözden geçirilmeli.")
     done = sorted([b for b in bets if b.get("durum") is not None], key=lambda b: b["t"])
@@ -1415,6 +1438,8 @@ def book_tab():
                          "Bahis": " | ".join(f"{c['Bahis']}" for c in b["legs"]), "Maç": " | ".join(f"{c['Spor']} {c['Maç']}" for c in b["legs"]),
                          "Oran": f"{b['oran']:.2f}", "Tutar": tl(b["tutar"]),
                          "Net": "—" if r is None else f"{r - b['tutar']:+,.0f} TL".replace(",", "."),
+                         "Asgari oran": f"{ledger.min_odds(b['p']):.2f}" if b.get("p") else "—",
+                         "Değer": f"{(b['p'] * b['oran'] - 1) * 100:+.0f}%" if b.get("p") else "—",
                          "CLV": f"{b['clv'] * 100:+.1f}%" if b.get("clv") is not None else ""})
         st.dataframe(green(pd.DataFrame(rows)), hide_index=True, width="stretch")
         with st.expander("Bir bahsi düzelt / sil"):
@@ -1518,6 +1543,12 @@ eğilimine göre düşük skor düzeltmesi, maç içinde dakikaya göre değişe
 **Canlı xG:** ESPN'in dakika dakika anlatımındaki her şutun yerinden (penaltı, altı pas, ceza sahası ortası, kenarı,
 ceza sahası dışı, kafa, hızlı hücum) xG hesaplanır; net pozisyonlar ayrıca sayılır. Anlatım yoksa şut sayılarından kaba
 tahmin kullanılır; kaynak ekranda yazar.
+
+**Elo (ClubElo):** Avrupa'daki tüm takımların günlük güç puanı. Farklı liglerden takımları aynı ölçekte kıyasladığı için
+özellikle Avrupa kupalarında ağırlığı daha yüksektir (lig maçında %25, kupada %45).
+
+**Asgari oran:** Bir bahsin değerli olması için sitenizde görmeniz gereken en düşük oran (model olasılığına göre en az %2 avantaj).
+Uygulamadaki oranlar yabancı sitelerden gelir; sitenizdeki oran asgari oranın altındaysa o bahsin değeri yoktur.
 
 **Korner uyarıları** yalnız korner üreten bir maç durumu varsa verilir: rakip 10 kişi kaldıysa, maç önü favorisi geride ya
 da berabereyse ve oyunu domine ediyorsa, son 20 dakikada geride olan takım yükleniyorsa, berabere skorda tek yönlü baskı
