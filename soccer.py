@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v15"
+__version__ = "v16"
 
 import math
 import re
@@ -224,7 +224,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None, elo=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -294,6 +294,28 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
         for side, x, f in (("Ev", xh, fh), ("Dep", xa, fa)):
             if abs(f - 1) >= 0.03:
                 add("Son 6 maç xG formu", side, f"{x['l_xg']:.2f} xG/maç (sezon {x['xg']:.2f}) → {(f - 1) * 100:+.0f}%", 1 if f > 1 else -1)
+
+    # 1c) Elo (ClubElo): tüm Avrupa'yı tek ölçekte karşılaştırır; özellikle Avrupa kupalarında lig tablosu kıyaslanamaz
+    if elo:
+        (hn_, eh), (an_, ea) = elo["home"], elo["away"]
+        hfa = 0 if neutral else 65
+        e_target = 1 / (1 + 10 ** (-(eh - ea + hfa) / 400))  # Elo beklenen skoru: G + B/2
+
+        def e_of(f):
+            mp = market_probs(score_matrix(lh * f, la / f, rho=rho or -0.08))
+            return mp["1"] + mp["X"] / 2
+        lo_, hi_ = 0.5, 2.0
+        for _ in range(18):
+            mid_ = (lo_ + hi_) / 2
+            lo_, hi_ = (mid_, hi_) if e_of(mid_) < e_target else (lo_, mid_)
+        f = (lo_ + hi_) / 2
+        w = 0.45 if lg in CUPS else 0.25
+        k = f ** w
+        e_model = e_of(1.0)
+        lh, la = lh * k, la / k
+        add("Elo gücü (ClubElo)", "Maç", f"{H['name']} {eh:.0f} · {A['name']} {ea:.0f} (fark {eh - ea:+.0f}"
+            + ("" if neutral else ", ev avantajı +65") + f") → Elo beklentisi %{e_target * 100:.0f}, model %{e_model * 100:.0f}; "
+            f"ağırlık %{w * 100:.0f} → gol oranı ev {(k - 1) * 100:+.0f}%", 1 if k > 1.01 else (-1 if k < 0.99 else 0))
 
     # 1c) sakat / cezalı ----------------------------------------------------
     if absn:
