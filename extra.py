@@ -4,7 +4,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v14"
+__version__ = "v16"
 
 import json
 import math
@@ -91,6 +91,77 @@ def best_match(name, options):
 def _season_start(today=None):
     t = today or datetime.now(TZ).date()
     return t.year if t.month >= 7 else t.year - 1
+
+
+# ======================================================== ClubElo (ücretsiz, tüm Avrupa)
+ELO_COUNTRY = {"eng.1": "ENG", "esp.1": "ESP", "ita.1": "ITA", "tur.1": "TUR", "ger.1": "GER", "fra.1": "FRA", "ned.1": "NED"}
+ELO_ALIAS = {"Man City": "Manchester City", "Man United": "Manchester United", "Paris SG": "Paris Saint-Germain",
+             "Atletico": "Atletico Madrid", "Bilbao": "Athletic Club", "Sociedad": "Real Sociedad", "Betis": "Real Betis",
+             "Celta": "Celta Vigo", "Forest": "Nottingham Forest", "Wolves": "Wolverhampton", "Bayern": "Bayern Munich",
+             "Leverkusen": "Bayer Leverkusen", "Dortmund": "Borussia Dortmund", "Gladbach": "Borussia Monchengladbach",
+             "Frankfurt": "Eintracht Frankfurt", "Koeln": "FC Cologne", "Basaksehir": "Istanbul Basaksehir", "Inter": "Internazionale",
+             "Milan": "AC Milan", "Verona": "Hellas Verona", "PSV": "PSV Eindhoven", "AZ": "AZ Alkmaar", "Twente": "FC Twente",
+             "Utrecht": "FC Utrecht", "Brest": "Stade Brestois", "Rennes": "Stade Rennais", "Sheffield United": "Sheffield United",
+             "Newcastle": "Newcastle United", "West Ham": "West Ham United", "Tottenham": "Tottenham Hotspur", "Brighton": "Brighton & Hove Albion",
+             "Leeds": "Leeds United", "Sporting": "Sporting CP", "Salzburg": "Red Bull Salzburg", "Leipzig": "RB Leipzig",
+             "Mainz": "Mainz 05", "Stuttgart": "VfB Stuttgart", "Freiburg": "SC Freiburg", "Hoffenheim": "TSG Hoffenheim",
+             "Lens": "RC Lens", "Lille": "LOSC Lille", "Marseille": "Olympique Marseille", "Lyon": "Olympique Lyonnais",
+             "Monaco": "AS Monaco", "Nice": "OGC Nice", "Roma": "AS Roma", "Sevilla": "Sevilla FC", "Valencia": "Valencia CF",
+             "Villarreal": "Villarreal CF", "Galatasaray": "Galatasaray", "Fenerbahce": "Fenerbahce", "Besiktas": "Besiktas",
+             "Trabzonspor": "Trabzonspor"}
+
+
+@once
+def elo_table():
+    """api.clubelo.com: günün Elo puanları (CSV: Rank,Club,Country,Level,Elo,From,To). 12 saat önbellek."""
+    p = CACHE / "clubelo.json"
+    c = espn._read(p)
+    if c and time.time() - c["t"] < 12 * 3600:
+        return c["d"]
+    try:
+        day = datetime.now(TZ).date().isoformat()
+        r = requests.get(f"http://api.clubelo.com/{day}", timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        rows = []
+        for line in r.text.strip().splitlines()[1:]:
+            f = line.split(",")
+            if len(f) >= 5:
+                try:
+                    rows.append({"club": f[1], "c": f[2], "lvl": f[3], "elo": float(f[4])})
+                except ValueError:
+                    pass
+        if len(rows) < 100:
+            raise DataError("ClubElo boş")
+        _STATUS["Elo (ClubElo)"] = f"{len(rows)} takım"
+        try:
+            p.write_text(json.dumps({"t": time.time(), "d": rows}))
+        except Exception:
+            pass
+        return rows
+    except Exception as e:
+        _STATUS["Elo (ClubElo)"] = f"alınamadı ({type(e).__name__})"
+        return c["d"] if c else None
+
+
+def elo_pair(lg, home, away):
+    """İki takımın Elo puanı (ya da None). Lig maçında yalnız o ülkenin takımları içinde aranır."""
+    rows = elo_table()
+    if not rows:
+        return None
+    cc = ELO_COUNTRY.get(lg)
+    pool = [r for r in rows if not cc or r["c"] == cc]
+    elo_of = {r["club"]: r["elo"] for r in pool}
+    full = {ELO_ALIAS.get(c, c): c for c in elo_of}
+    out = []
+    for t in (home, away):
+        m = best_match(t, list(full))
+        c = full[m] if m else best_match(t, list(elo_of))
+        if not c:
+            return None
+        out.append((c, elo_of[c]))
+    if out[0][0] == out[1][0]:
+        return None
+    return {"home": out[0], "away": out[1]}
 
 
 # ======================================================== xG (Understat)
