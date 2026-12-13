@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v15"
+__version__ = "v19"
 
 import math
 import re
@@ -61,7 +61,7 @@ def _base(match, sport):
     if match.get("lam"):
         register_match(match["id"], match["lam"], match.get("share"))
     return {"Maç": match["label"], "mid": match["id"], "lg": match.get("lg"), "Saat": match["time"], "Spor": sport, "ko": match.get("ko"),
-            "lam": match.get("lam"), "share": match.get("share")}
+            "lam": match.get("lam"), "share": match.get("share"), "bt": match.get("bt"), "k11": match.get("k11")}
 
 
 def candidates(match, recs, extra, conf, sport="⚽", tstat=None, allow_asian=False):
@@ -106,7 +106,7 @@ def must_play(pool, fit=None, n=3):
     olasılık ≥ %45, analiz güveni yüksek, futbolda maç senaryosuyla uyumlu. Her maçtan en fazla bir seçim."""
     best = {}
     for x in pool:
-        if x.get("Tür") != "ana" or not _real(x, 0.06) or x["Değer"] > 0.25 or x["p"] < 0.45:
+        if x.get("Tür") != "ana" or not _real(x, 0.06) or x["Değer"] > 0.25 or x["p"] < 0.45 or x.get("bt") == "değer yok":
             continue
         g = x.get("Güven") or 0
         if (x["Spor"] == "⚽" and g < 0.70) or (x["Spor"] == "🏀" and (g < 0.60 or x["Değer"] < 0.07)):
