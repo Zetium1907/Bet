@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v16"
+__version__ = "v19"
 
 import math
 import re
@@ -25,6 +25,54 @@ def score_matrix(lh, la, n=10, rho=None):
         m[i][j] *= max(t, 0.0)
     s = sum(map(sum, m))
     return [[v / s for v in r] for r in m]
+
+
+def simulate(lh, la, rho=None, sigma=0.12, share=0.45, n=100_000, seed=0):
+    """Maçı n kez oynatır (Monte Carlo). Her simülasyonda takımların gol beklentisi de belirsizdir (log-normal, sigma):
+    kadro, form, tahmin hatası payı. İlk/ikinci yarı ayrı oynanır; düşük skor düzeltmesi (Dixon-Coles) ağırlıkla uygulanır.
+    → olasılıklar (market_probs anahtarları + yarı pazarları) ve dağılım özeti."""
+    import numpy as np
+    rho = RHO if rho is None else rho
+    rng = np.random.default_rng(seed)
+    s1 = share or 0.45
+    fh = np.exp(rng.normal(-sigma ** 2 / 2, sigma, n)) if sigma > 0 else np.ones(n)
+    fa = np.exp(rng.normal(-sigma ** 2 / 2, sigma, n)) if sigma > 0 else np.ones(n)
+    h1, a1 = rng.poisson(lh * fh * s1), rng.poisson(la * fa * s1)
+    h2, a2 = rng.poisson(lh * fh * (1 - s1)), rng.poisson(la * fa * (1 - s1))
+    hg, ag = h1 + h2, a1 + a2
+    w = np.ones(n)
+    lhe, lae = lh * fh, la * fa
+    w[(hg == 0) & (ag == 0)] *= np.maximum(0, 1 - lhe * lae * rho)[(hg == 0) & (ag == 0)]
+    w[(hg == 0) & (ag == 1)] *= np.maximum(0, 1 + lhe * rho)[(hg == 0) & (ag == 1)]
+    w[(hg == 1) & (ag == 0)] *= np.maximum(0, 1 + lae * rho)[(hg == 1) & (ag == 0)]
+    w[(hg == 1) & (ag == 1)] *= 1 - rho
+    w /= w.sum()
+    P = lambda m: float(w[m].sum())
+    tot = hg + ag
+    p = {"1": P(hg > ag), "X": P(hg == ag), "2": P(hg < ag), "KG Var": P((hg > 0) & (ag > 0))}
+    p["KG Yok"] = 1 - p["KG Var"]
+    p["1X"], p["X2"], p["12"] = p["1"] + p["X"], p["X"] + p["2"], p["1"] + p["2"]
+    for ln in (0.5, 1.5, 2.5, 3.5, 4.5):
+        p[f"Ü{ln}"] = P(tot > ln)
+        p[f"A{ln}"] = 1 - p[f"Ü{ln}"]
+    p["Ev gol atar"], p["Dep gol atar"] = P(hg > 0), P(ag > 0)
+    t1, t2 = h1 + a1, h2 + a2
+    spc = {"İY 0.5 Üst": P(t1 >= 1), "İY 1.5 Üst": P(t1 >= 2), "2Y 1.5 Üst": P(t2 >= 2),
+           "İki yarıda da gol olur": P((t1 >= 1) & (t2 >= 1)), "İki yarı da 1.5 Üst": P((t1 >= 2) & (t2 >= 2)),
+           "İY KG Var": P((h1 >= 1) & (a1 >= 1)), "2Y KG Var": P((h2 >= 1) & (a2 >= 1)),
+           "İki takım da iki yarıda gol atar": P((h1 >= 1) & (a1 >= 1) & (h2 >= 1) & (a2 >= 1)),
+           "Ev iki yarıda da gol atar": P((h1 >= 1) & (h2 >= 1)), "Dep iki yarıda da gol atar": P((a1 >= 1) & (a2 >= 1)),
+           "2. yarı daha gollü": P(t2 > t1), "KG Var & 2.5 Üst": P((hg > 0) & (ag > 0) & (tot >= 3)),
+           "1 & 1.5 Üst": P((hg > ag) & (tot >= 2)), "2 & 1.5 Üst": P((ag > hg) & (tot >= 2))}
+    key = np.minimum(hg, 9) * 10 + np.minimum(ag, 9)
+    sc = np.bincount(key, w, 100)
+    top = [(f"{k // 10}-{k % 10}", float(sc[k])) for k in np.argsort(-sc)[:6]]
+    dist = np.bincount(np.minimum(tot, 7), w, 8)
+    cdf = np.cumsum(dist)
+    lo = int(np.searchsorted(cdf, 0.05))
+    hi = int(np.searchsorted(cdf, 0.95))
+    return {"n": n, "sigma": sigma, "p": p, "special": spc, "top": top, "dist": [float(x) for x in dist],
+            "range90": (lo, hi), "mean": (float((w * hg).sum()), float((w * ag).sum()))}
 
 
 def market_probs(m):
@@ -120,8 +168,61 @@ def lineups(summary):
     for r in (summary or {}).get("rosters") or []:
         starters = [p for p in r.get("roster") or [] if p.get("starter")]
         out[r.get("homeAway")] = {"formation": r.get("formation"), "ids": {str((p.get("athlete") or {}).get("id")) for p in starters},
+                                  "ids_list": [str((p.get("athlete") or {}).get("id")) for p in starters],
                                   "names": [(p.get("athlete") or {}).get("displayName") for p in starters]}
     return out
+
+
+def _poscat(p):
+    p = (p or "").upper()
+    if p in ("G", "GK"):
+        return "gk"
+    if p in ("D", "CB", "CD", "LB", "RB", "LWB", "RWB", "SW", "CD-L", "CD-R") or p.endswith("B"):
+        return "def"
+    if p in ("F", "ST", "CF", "LW", "RW", "FW", "SS") or "F" in p:
+        return "fwd"
+    return "mid"
+
+
+def lineup_effect(lu_side, past, tid, roster=None):
+    """Açıklanan ilk 11'i takımın son maçlardaki düzenli 11'iyle karşılaştırır.
+    Düzenli oyuncu = son 5 maçın en az 3'ünde ilk 11. Eksik düzenli oyuncunun etkisi gol+asist payına ve mevkisine göre.
+    → {'missing': [...], 'new': [...], 'att': çarpan, 'opp': rakip gol çarpanı, 'n': maç sayısı} ya da None"""
+    if not lu_side or len(lu_side.get("ids") or []) < 11:
+        return None
+    starts, info = {}, {}
+    n = 0
+    for P in past or []:
+        for r in (P or {}).get("rosters") or []:
+            if str((r.get("team") or {}).get("id")) != str(tid):
+                continue
+            st_ = [p for p in r.get("roster") or [] if p.get("starter")]
+            if len(st_) < 11:
+                continue
+            n += 1
+            for p in st_:
+                a = p.get("athlete") or {}
+                pid = str(a.get("id"))
+                starts[pid] = starts.get(pid, 0) + 1
+                info[pid] = (a.get("displayName") or "?", (p.get("position") or {}).get("abbreviation"))
+    if n < 3:
+        return None
+    ros = {v.get("id"): v for v in (roster or {}).values()}
+    tot_ga = sum((v.get("goals") or 0) + (v.get("ast") or 0) for v in ros.values()) or 1
+    regular = {pid for pid, c in starts.items() if c >= max(3, n * 0.6)}
+    xi = set(lu_side["ids"])
+    missing = []
+    for pid in regular - xi:
+        nm, pos = info[pid]
+        r_ = ros.get(pid) or {}
+        ga = (r_.get("goals") or 0) + (r_.get("ast") or 0)
+        cat = _poscat(pos or r_.get("pos"))
+        missing.append({"name": nm, "pos": cat, "starts": f"{starts[pid]}/{n}", "share": ga / tot_ga, "ga": int(ga)})
+    new = [nm for pid, nm in zip(lu_side.get("ids_list") or [], lu_side.get("names") or []) if starts.get(pid, 0) <= 1]
+    share = sum(m["share"] for m in missing)
+    att = 1 - min(0.20, 0.55 * share + 0.012 * sum(1 for m in missing if m["pos"] in ("fwd", "mid")))
+    opp = 1 + min(0.12, 0.06 * sum(1 for m in missing if m["pos"] == "gk") + 0.03 * sum(1 for m in missing if m["pos"] == "def"))
+    return {"missing": sorted(missing, key=lambda m: -m["share"]), "new": new, "att": att, "opp": opp, "n": n}
 
 
 def round_note(ev, comp):
@@ -224,7 +325,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None, elo=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None, elo=None, sigma=0.12, share=None, lineup_fx=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -317,8 +418,8 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             + ("" if neutral else ", ev avantajı +65") + f") → Elo beklentisi %{e_target * 100:.0f}, model %{e_model * 100:.0f}; "
             f"ağırlık %{w * 100:.0f} → gol oranı ev {(k - 1) * 100:+.0f}%", 1 if k > 1.01 else (-1 if k < 0.99 else 0))
 
-    # 1c) sakat / cezalı ----------------------------------------------------
-    if absn:
+    # 1c) sakat / cezalı (ilk 11 açıklandıysa bunun yerine kadro etkisi kullanılır; çift sayım olmasın) -----
+    if absn and not (lineup_fx and all(lineup_fx.get(x) for x in ("home", "away"))):
         import extra
         for side, lst in (("home", absn[0]), ("away", absn[1])):
             if not lst:
@@ -424,7 +525,22 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
     # 6) kadro / rotasyon -----------------------------------------------------
     lu = lineups(summary)
     confirmed = all(len((lu.get(s) or {}).get("ids") or []) >= 11 for s in ("home", "away"))
-    if confirmed and prev_starters:
+    if confirmed and lineup_fx and all(lineup_fx.get(x) for x in ("home", "away")):
+        for side in ("home", "away"):
+            fx = lineup_fx[side]
+            nm = H["name"] if side == "home" else A["name"]
+            if side == "home":
+                lh, la = lh * fx["att"], la * fx["opp"]
+            else:
+                la, lh = la * fx["att"], lh * fx["opp"]
+            if fx["missing"]:
+                txt = ", ".join(f"{m['name']} ({m['starts']} ilk 11" + (f", {m['ga']} G+A" if m["ga"] else "") + ")" for m in fx["missing"][:4])
+                add("İlk 11: eksik düzenli oyuncu", "Ev" if side == "home" else "Dep",
+                    f"{nm}: {txt} → hücum {(fx['att'] - 1) * 100:+.0f}%" + (f", rakip golü {(fx['opp'] - 1) * 100:+.0f}%" if fx["opp"] > 1 else ""),
+                    -1 if fx["att"] < 0.99 or fx["opp"] > 1.01 else 0)
+            else:
+                add("İlk 11: tam kadro", "Ev" if side == "home" else "Dep", f"{nm} son {fx['n']} maçın düzenli 11'iyle çıkıyor", 1)
+    elif confirmed and prev_starters:
         for side in ("home", "away"):
             prev = prev_starters.get(side)
             if prev:
@@ -475,7 +591,11 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
         add("Ligin beraberlik eğilimi", "Maç", f"Bu sezon maçların %{rho['draw'] * 100:.0f}'i berabere bitti ({rho['n']} maç); "
             f"düşük skor ve beraberlik olasılıkları buna göre ayarlandı", 0)
     mat = score_matrix(*lam, rho=rho_v)
-    probs = market_probs(mat)
+    sim = simulate(lam[0], lam[1], rho_v, sigma, share, seed=int(str(ev.get("id") or 0)[-6:] or 0) if str(ev.get("id") or "").isdigit() else 0)
+    probs = dict(sim["p"])  # 100.000 simülasyon (belirsizlik payıyla) — formülün tam sonucu yerine
+    if sigma > 0:
+        add("100.000 maç simülasyonu", "Maç", f"Gol beklentisine ±%{sigma * 100:.0f} belirsizlik payıyla maç 100.000 kez oynatıldı; "
+            f"uç olasılıklar törpülendi (ev kazanır %{market_probs(mat)['1'] * 100:.0f} → %{probs['1'] * 100:.0f})", 0)
     if sharp:  # gösterilen olasılıklar ile değer hesabı aynı olsun
         probs = {k: (0.75 * sharp[k] + 0.25 * v if k in sharp else v) for k, v in probs.items()}
     p_model = market_probs(score_matrix(*lam_model, rho=rho_v))
@@ -527,7 +647,7 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
             "scores": top_scores(mat), "lineups": lu, "confirmed": confirmed, "moves": mv, "note": note,
             "venue": (gi.get("venue") or {}).get("fullName"), "city": ((gi.get("venue") or {}).get("address") or {}).get("city"),
             "referee": ref, "form": form, "h2h": hh, "books": [b["bm"] for b in books], "conf_parts": parts,
-            "derby": derby, "rho": rho_v, "mat": mat}
+            "derby": derby, "rho": rho_v, "mat": mat, "sim": sim}
 
 
 def rate(odds, probs, conf, dist=None, sharp=None):
