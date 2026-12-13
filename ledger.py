@@ -6,7 +6,7 @@ geçici tutulur (uyuyunca silinir); CSV olarak indirip geri yükleyebilirsiniz.
 """
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v16"
 
 import csv
 import io
@@ -101,7 +101,9 @@ class Ledger:
 # ---------------------------------------------------------------- kayıt
 def _leg(c):
     keep = ("Maç", "mid", "lg", "Saat", "Spor", "Bahis", "kod", "p", "Oran", "Site", "Gerçek", "kickoff")
-    return {k: c.get(k) for k in keep}
+    d = {k: c.get(k) for k in keep}
+    d["Öneri"] = c.get("Oran")  # uygulamanın gösterdiği oran (oran kaybını ölçmek için)
+    return d
 
 
 def new_bet(legs, odds, stake, note=""):
@@ -149,7 +151,15 @@ def settle_all(bets):
                 b["oran_etkin"] = round(eff * scale, 3)
         if len(b["legs"]) == 1:
             cl = results.clv(b["legs"][0], R.get(b["legs"][0]["mid"]))
+        else:  # kombine: oynanan oran / kapanış oranlarının çarpımı (tüm ayaklarda kapanış varsa)
+            cs = [results.close_odds(c, R.get(c["mid"])) for c in b["legs"]]
+            cl = b["oran"] / _prod(cs) - 1 if all(cs) else None
+        if cl is not None or len(b["legs"]) == 1:
             b["clv"] = cl
+        leg0 = b["legs"][0]
+        if len(b["legs"]) == 1 and leg0.get("Öneri"):
+            co = results.close_odds(leg0, R.get(leg0["mid"]))
+            b["clv_oneri"] = leg0["Öneri"] / co - 1 if co and leg0.get("Gerçek") else None
         changed = True
     return changed
 
@@ -168,6 +178,53 @@ def ret(b):
     return None
 
 
+MIN_EDGE = 0.02
+
+
+def min_odds(p):
+    """Bahsin değerli olması için gereken en düşük oran (en az %2 avantaj)."""
+    return (1 + MIN_EDGE) / p if p else None
+
+
+def diagnose(bets):
+    """Defterdeki bahislerin teşhisi: oran kaybı, değersiz oran, kupon türü, tutar dağılımı, örneklem."""
+    rows, notes = [], []
+    for b in bets:
+        p = b.get("p")
+        mo = min_odds(p)
+        sug = _prod(c.get("Öneri") for c in b["legs"]) if all(c.get("Öneri") for c in b["legs"]) else None
+        rows.append({"b": b, "ev": (p * b["oran"] - 1) if p else None, "min": mo,
+                     "kayip": (b["oran"] / sug - 1) if sug else None, "kombine": len(b["legs"]) > 1})
+    n = len(rows)
+    if not n:
+        return rows, notes
+    stake = sum(r["b"]["tutar"] for r in rows) or 1
+    neg = [r for r in rows if r["ev"] is not None and r["ev"] < 0]
+    if neg:
+        st_neg = sum(r["b"]["tutar"] for r in neg)
+        notes.append(("❌", f"{len(neg)}/{n} bahis, model olasılığına göre değeri olmayan oranla oynanmış (tutarın %{st_neg / stake * 100:.0f}'i). "
+                            "Bu bahislerde uzun vadede kaybetmek beklenir. Kural: sitenizdeki oran 'Asgari oran'ın altındaysa oynamayın."))
+    ls = [r["kayip"] for r in rows if r["kayip"] is not None]
+    if ls:
+        avg = sum(ls) / len(ls)
+        if avg < -0.03:
+            notes.append(("❌", f"Oynadığınız oranlar uygulamanın gösterdiği oranlardan ortalama %{-avg * 100:.0f} düşük. Uygulamadaki değer "
+                                "yabancı sitelerin (DraftKings/bet365/Pinnacle) oranlarıyla hesaplanıyor; daha düşük oranda değer kaybolur."))
+        else:
+            notes.append(("✅", f"Oynadığınız oranlar gösterilen oranlara yakın (ortalama {avg * 100:+.1f}%)."))
+    cb = [r for r in rows if r["kombine"]]
+    if cb and len(cb) / n >= 0.4:
+        notes.append(("⚠️", f"Bahislerin %{len(cb) / n * 100:.0f}'i kombine. Her ayak site marjını katlar; kârlı oyunun ağırlığı tekli bahislerde olmalı."))
+    big = max(rows, key=lambda r: r["b"]["tutar"])["b"]
+    if big["tutar"] / stake >= 0.15 and n >= 3:
+        notes.append(("⚠️", f"Tek bahse toplam tutarın %{big['tutar'] / stake * 100:.0f}'i yatırılmış ({big['tutar']:.0f} TL). Profesyonel kural: "
+                            "her bahis kasanın %1-3'ü; tek sonuç kasayı sarsmamalı."))
+    done = [r for r in rows if r["b"].get("durum") is not None]
+    if len(done) < 100:
+        notes.append(("ℹ️", f"{len(done)} sonuçlanmış bahis var. 100'ün altında kazanç/kayıp büyük ölçüde şanstır; asıl ölçü değer ve CLV'dir."))
+    return rows, notes
+
+
 def summary(bets):
     done = [b for b in bets if b.get("durum") is not None]
     stake = sum(b["tutar"] for b in done)
@@ -175,10 +232,11 @@ def summary(bets):
     won = sum(1 for b in done if b["durum"] in (True, "yarım kazanç"))
     lost = sum(1 for b in done if b["durum"] in (False, "yarım kayıp"))
     clvs = [b["clv"] for b in done if b.get("clv") is not None]
+    mclv = [b["clv_oneri"] for b in done if b.get("clv_oneri") is not None]
     exp = sum(b["tutar"] * (b["p"] * b["oran"] - 1) for b in done if b.get("p"))
     return {"n": len(bets), "done": len(done), "open": len(bets) - len(done), "won": won, "lost": lost,
             "stake": stake, "back": back, "net": back - stake, "roi": (back / stake - 1) if stake else None,
-            "clv": sum(clvs) / len(clvs) if clvs else None, "exp": exp,
+            "clv": sum(clvs) / len(clvs) if clvs else None, "exp": exp, "mclv": sum(mclv) / len(mclv) if mclv else None,
             "open_stake": sum(b["tutar"] for b in bets if b.get("durum") is None)}
 
 
