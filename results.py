@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v11"
+__version__ = "v16"
 
 import json
 import math
@@ -234,6 +234,11 @@ def close_key(sel):
     if k[0] == "TOT":
         return k[1] + lbl(k[2])
     return None
+
+
+def close_odds(sel, res):
+    ck = close_key(sel)
+    return (res.get("close") or {}).get(ck) if (ck and res) else None
 
 
 def clv(sel, res):
