@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v19"
-REQUIRED = {"espn": "v15", "soccer": "v19", "nba": "v15", "coupons": "v19", "results": "v16", "extra": "v16", "ledger": "v16", "backtest": "v18"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v20"
+REQUIRED = {"espn": "v15", "soccer": "v19", "nba": "v20", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -1414,7 +1414,12 @@ def show_bundle(b, unit, results_map=None):
     if sport.startswith("⚽"):
         if b.get("scen") and R is None:
             with st.expander("🧭 Maç senaryoları — her maç için tüm kuponlardaki seçimler aynı yönde", expanded=False):
-                st.dataframe(green(pd.DataFrame(b["scen"]), ("Kuponlardaki seçimler",)), hide_index=True, width="stretch")
+                st.markdown("".join(
+                    f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{html.escape(s_['Maç'])}</b></div>"
+                    + (f"<div class='ds'>{html.escape(s_['Senaryo'])}</div>" if s_.get("Senaryo") else "")
+                    + "<div class='pills'>" + "".join(f"<span class='pill g'>{html.escape(x.strip())}</span>"
+                                                       for x in s_["Kuponlardaki seçimler"].split(" · ")) + "</div></div>"
+                    for s_ in b["scen"]), unsafe_allow_html=True)
                 st.caption("Bir maç için bir kuponda seçilen yöne ters bir seçim başka bir kupona alınmaz.")
         st.markdown("#### Tekli değer bahisleri")
         sel = [x for x in b["top"] if x["Spor"] == "⚽"]
@@ -1456,7 +1461,9 @@ def show_bundle(b, unit, results_map=None):
             combo_box("🏀 " + name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
         st.markdown("#### 🏀 Oyuncu kuponları")
         if not b["props"]:
-            st.write("Uygun oyuncu seçimi yok.")
+            st.write("Oyuncu kuponu yok." if odds_key else
+                     "Oyuncu kuponları yalnız sitenin gerçek çizgisiyle kurulur; yan menüye The Odds API anahtarı girilmediği için "
+                     "verilmiyor. Maç sayfasındaki oyuncu tahminleri bilgi amaçlıdır.")
         for name, desc, k in b["props"]:
             combo_box(name, desc, k, unit, results.grade_combo(k, R) if R is not None else None)
         st.caption("Haberlerde 'oynamayacak / şüpheli' görünen oyuncular kuponlara alınmaz.")
@@ -1494,7 +1501,7 @@ def day_tab():
         if b is None:
             st.info("Bu gün için başlamamış maç ya da oran bulunamadı.")
             return
-        if results.save_snapshot(day, b):
+        if snap_save(day, b):
             st.caption("Bu günün ilk kupon önerileri sonuç takibi için kaydedildi.")
         show_bundle(b, unit)
         st.markdown("#### 🔥 Son saatlerde oranı düşen maçlar")
@@ -1511,7 +1518,8 @@ def day_tab():
         return
     day = st.date_input("Hangi günün kuponları?", today - timedelta(days=1), min_value=today - timedelta(days=7), max_value=today,
                         format="DD.MM.YYYY", key="rd")
-    b = results.load_snapshot(day)
+    karne_view()
+    b = snap_load(day)
     if b:
         st.success("O gün önerilen kuponlar (kayıtlı ilk öneri) değerlendiriliyor.")
     else:
@@ -1537,8 +1545,83 @@ def day_tab():
     kpis([("Tekli: ✅ / ❌", f"{sum(1 for x in sg if x is True)} / {sum(1 for x in sg if x is False)}"),
           ("Profesyonel kombine: ✅ / ❌", f"{sum(1 for x in kp if x is True)} / {sum(1 for x in kp if x is False)}"),
           ("⏳ Bekleyen", f"{sum(1 for x in sg + kp if x is None)}")])
+    karne_save(day, results.scorecard(b, R))
     show_bundle(b, unit, R)
 
+
+def snap_save(day, b):
+    """Günün İLK önerisi hem sunucuya hem (token varsa) GitHub gist'e kaydedilir; sunucu yeniden başlasa da kaybolmaz."""
+    k = f"snap{day}"
+    if ss.get(k):
+        return False
+    ss[k] = True
+    if results.load_snapshot(day) is not None:
+        return False
+    name = f"kupon_{day.isoformat()}.json"
+    old = book().load_file(name)
+    if old:  # sunucu yeniden başlamış: gist'teki ilk öneri korunur
+        results.save_snapshot(day, old)
+        return False
+    results.save_snapshot(day, b)
+    book().save_file(name, b)
+    return True
+
+
+def snap_load(day):
+    b = results.load_snapshot(day)
+    if b is None:
+        b = book().load_file(f"kupon_{day.isoformat()}.json")
+        if b:
+            results.save_snapshot(day, b)
+    return b
+
+
+def karne_save(day, sc):
+    if not sc:
+        return
+    kr = ss.get("karne")
+    if kr is None:
+        kr = book().load_file("karne.json", {}) or {}
+    if kr.get(day.isoformat()) == sc:
+        ss.karne = kr
+        return
+    kr[day.isoformat()] = sc
+    ss.karne = kr
+    book().save_file("karne.json", kr)
+
+
+def karne_view():
+    """📊 Önerilerin karnesi: türe göre tutma oranı, modelin beklediği oran ve birim kâr."""
+    kr = ss.get("karne")
+    if kr is None:
+        kr = ss.karne = book().load_file("karne.json", {}) or {}
+    with st.expander(f"📊 Öneri karnesi ({len(kr)} gün)", expanded=True):
+        if not kr:
+            st.caption("Henüz karne yok. Bir günün sonuçlarına baktıkça o günün sonuçları karneye eklenir"
+                       + ("" if book().mode == "gist" else "; GITHUB_TOKEN olmadığı için karne sunucu yeniden başlayınca silinir") + ".")
+        tot = {}
+        for d_, sc in kr.items():
+            for cat, v in sc.items():
+                t = tot.setdefault(cat, [0, 0, 0.0, 0.0, 0, 0])
+                for i in range(6):
+                    t[i] += v[i]
+        cards = []
+        for cat in results.CATS:
+            if cat not in tot:
+                continue
+            n, h, ep, pnl, nk, hk = tot[cat]
+            act, exp_ = (h / n, ep / n) if n else (0, 0)
+            gap = act - exp_
+            flag = ("🔴 model aşırı iyimser" if n >= 15 and gap < -0.10 else "🟡 az veri" if n < 15 else
+                    "🟢 beklentiyle uyumlu" if abs(gap) <= 0.06 else ("🟢 beklentinin üstünde" if gap > 0 else "🟡 beklentinin altında"))
+            pills = [(f"Tutan {h}/{n} (%{act * 100:.0f})", "g" if gap >= -0.05 else "r"), (f"Model beklentisi %{exp_ * 100:.0f}", ""),
+                     (f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
+            cards.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{cat}</b><i>{flag}</i></div><div class='pills'>"
+                         + "".join(f"<span class='pill {c}'>{html.escape(t)}</span>" for t, c in pills) + "</div></div>")
+        st.markdown("".join(cards), unsafe_allow_html=True)
+        if tot:
+            st.caption("Tutan: sonuçlanan seçimlerin kaçı tuttu. Model beklentisi: o seçimlere verdiğimiz olasılıkların ortalaması; ikisi "
+                       "yakınsa olasılıklar dürüst demektir. Birim kâr: her öneriye 1 birim yatırılsaydı. 15 seçimden az veriyle karar vermeyin.")
 
 
 # ================================================================ MODEL TESTİ
