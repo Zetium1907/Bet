@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v19"
+__version__ = "v20"
 
 import math
 import re
@@ -87,6 +87,8 @@ def candidates(match, recs, extra, conf, sport="⚽", tstat=None, allow_asian=Fa
 def prop_candidates(match, props):
     out = []
     for r in props:
+        if not r.get("Gerçek çizgi"):
+            continue  # uydurma çizgiyle kupon yok
         out.append({**_base(match, "🏀"), "Bahis": f"{r['Oyuncu']} ({r['Takım']}) {r['İstatistik']} {r['Seçim']} {r['Çizgi']:g}",
                     "kod": ("PP", r["pid"], r["İstatistik"], r["Seçim"], r["Çizgi"]), "p": r["Olasılık"], "Oran": r["Oran"],
                     "Gerçek": r["Gerçek çizgi"], "Site": r["Site"], "Değer": r["Değer"], "Yıldız": r["Yıldız"], "Güven": 0.65,
@@ -275,23 +277,17 @@ def _hit(c):
 
 
 def prop_coupons(pool, reg=None):
-    props = [c for c in _r(reg, pool) if c.get("Tür") == "prop"]
-    out, used = [], set()
-    g = _pick_props([c for c in props if c["p"] >= 0.66 and _hit(c) >= 0.7], lambda c: c["p"] + 0.2 * _hit(c), 3)
-    if len(g) >= 2:
-        out.append(("Güvenli oyuncu kuponu", "Olasılığı ve son 10 maç isabeti yüksek çizgiler.", _combo(g)))
-        used |= {c["pid"] for c in g}
-    d = _pick_props([c for c in props if 0.58 <= c["p"] and _hit(c) >= 0.6], lambda c: c["p"] * c["Oran"], 4, used_players=used)
-    if len(d) >= 2:
-        out.append(("Dengeli oyuncu kuponu", "Orta olasılık, daha yüksek oran.", _combo(d)))
-        used |= {c["pid"] for c in d}
-    v = _pick_props([c for c in props if c["Gerçek"] and (c["Değer"] or 0) > 0.03], lambda c: c["Değer"], 3, used_players=used)
-    if len(v) >= 2:
-        out.append(("Değer oyuncu kuponu", "Sitenin çizgisine göre değer bulunan seçimler.", _combo(v)))
-    else:
-        v = _pick_props([c for c in props if c["p"] >= 0.6 and c["Yıldız"] >= 2], lambda c: c["Yıldız"] + c["p"], 5, used_players=used)
-        if len(v) >= 3:
-            out.append(("Yüksek oranlı oyuncu kuponu", "5 seçimlik, daha yüksek toplam oran.", _combo(v)))
+    """Oyuncu kuponları YALNIZ sitenin gerçek çizgisiyle ve değer ≥ %5 olan seçimlerle, en fazla 2 seçim, farklı maçlardan.
+    Uydurma çizgili (sezon ortalaması) seçimler kupona girmez: geçmişte en çok kaybettiren tür buydu."""
+    props = [c for c in _r(reg, pool) if c.get("Tür") == "prop" and c["Gerçek"] and (c["Değer"] or 0) >= 0.05 and c["p"] >= 0.5]
+    out = []
+    best = sorted(props, key=lambda c: -(c["Değer"] or 0))
+    singles = []
+    for c in best:
+        if c["mid"] not in {x["mid"] for x in singles}:
+            singles.append(c)
+    if len(singles) >= 2:
+        out.append(("Değer oyuncu ikilisi", "Sitenin çizgisine göre değeri en yüksek iki seçim, farklı maçlardan.", _combo(singles[:2])))
     return out
 
 
