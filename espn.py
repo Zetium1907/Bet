@@ -128,7 +128,9 @@ def _events_for_local_day(path, day: date, ttl):
     out, seen = [], set()
     for d in (day - timedelta(days=1), day):
         data = get(f"{SITE}/{path}/scoreboard", {"dates": d.strftime("%Y%m%d"), "limit": 200}, ttl=ttl) or {}
+        lgl = next((l.get("href") for lg in data.get("leagues") or [] for l in lg.get("logos") or [] if l.get("href")), None)
         for ev in data.get("events") or []:
+            ev["_lglogo"] = lgl
             ldt = local_dt(ev.get("date"))
             if ldt and ldt.date() == day and ev["id"] not in seen:
                 seen.add(ev["id"])
