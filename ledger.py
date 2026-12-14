@@ -6,7 +6,7 @@ geçici tutulur (uyuyunca silinir); CSV olarak indirip geri yükleyebilirsiniz.
 """
 from __future__ import annotations
 
-__version__ = "v16"
+__version__ = "v20"
 
 import csv
 import io
@@ -77,6 +77,36 @@ class Ledger:
             return json.loads(LOCAL.read_text())
         except Exception:
             return []
+
+    def load_file(self, name, default=None):
+        """Aynı gizli gist'te başka bir dosya (kupon arşivi, karne)."""
+        if self.mode != "gist":
+            return default
+        try:
+            gid = self._find_gist()
+            r = requests.get(f"https://api.github.com/gists/{gid}", headers=self._h(), timeout=15)
+            r.raise_for_status()
+            f = (r.json().get("files") or {}).get(name)
+            if not f:
+                return default
+            content = f.get("content")
+            if f.get("truncated") and f.get("raw_url"):
+                content = requests.get(f["raw_url"], headers=self._h(), timeout=20).text
+            return json.loads(content)
+        except Exception:
+            return default
+
+    def save_file(self, name, obj):
+        if self.mode != "gist":
+            return False
+        try:
+            gid = self._find_gist()
+            r = requests.patch(f"https://api.github.com/gists/{gid}", headers=self._h(), timeout=20,
+                               json={"files": {name: {"content": json.dumps(obj, ensure_ascii=False, default=str)}}})
+            r.raise_for_status()
+            return True
+        except Exception:
+            return False
 
     def save(self, bets):
         data = json.dumps(bets, ensure_ascii=False, default=str)
