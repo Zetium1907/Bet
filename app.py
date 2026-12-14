@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v22"
+APP_VERSION = "v23"
 REQUIRED = {"espn": "v21", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
 
 
@@ -558,10 +558,35 @@ def soccer_label(e):
     return f"{hot}{espn.local_dt(e['date']):%H:%M} · {SOCCER.get(e['_lg'])} · 🏠 {tm.get('home')} – {tm.get('away')} ✈️{tag}"
 
 
+GUN = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+AY = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def trdate(d):
+    return f"{d.day} {AY[d.month - 1]} {GUN[d.weekday()]}"
+
+
+def day_pick(key, past=False, span=7, show=True):
+    """Tarih seçimi kutucuklarla: Bugün / Yarın (geçmişte Dün / Önceki gün) / 📅 Diğer gün (takvim yalnız gerekince)."""
+    today = datetime.now(TZ).date()
+    opts = ({"Dün": -1, "Önceki gün": -2, "Bugün": 0} if past else {"Bugün": 0, "Yarın": 1, "Öbür gün": 2})
+    labels = list(opts) + ["📅 Diğer"]
+    ch = st.segmented_control("Gün", labels, default=labels[0], key=f"{key}_c", label_visibility="collapsed") or labels[0]
+    if ch == "📅 Diğer":
+        lo, hi = (today - timedelta(days=span), today) if past else (today, today + timedelta(days=span))
+        d = st.date_input("Tarih", today - timedelta(days=3) if past else today + timedelta(days=3), min_value=lo, max_value=hi,
+                          format="DD.MM.YYYY", key=key, label_visibility="collapsed")
+    else:
+        d = today + timedelta(days=opts[ch])
+    if show:
+        st.caption(f"📅 {trdate(d)}")
+    return d
+
+
 @guard
 def soccer_pre():
     today = datetime.now(TZ).date()
-    day = st.date_input("Tarih", today, min_value=today, max_value=today + timedelta(days=10), format="DD.MM.YYYY")
+    day = day_pick("sd", span=10)
     with st.spinner("Fikstür yükleniyor…"):
         now = datetime.now(TZ)
         evs = [e for e in c_soccer_events(tuple(leagues), day)
@@ -902,8 +927,7 @@ def nba_label(e):
 @guard
 def nba_pre():
     today = datetime.now(TZ).date()
-    day = st.date_input("Tarih (TR saati)", today, min_value=today, max_value=today + timedelta(days=7),
-                        format="DD.MM.YYYY", key="nd")
+    day = day_pick("nd")
     with st.spinner("Maçlar yükleniyor…"):
         now = datetime.now(TZ)
         evs = [e for e in c_nba_events(day)
@@ -1442,7 +1466,7 @@ def singles_table(sel, R, key):
 
 
 def show_israr(b, R):
-    st.markdown("### 💎 Israrla önerdiğim bahisler")
+    st.markdown("#### 💎 Israrla önerilenler")
     sel = b.get("israr") or []
     if not sel:
         st.markdown("<div class='card'>Bugün tüm süzgeçleri geçen bahis yok. Israrla önerebileceğim bir şey yoksa "
@@ -1541,18 +1565,21 @@ def all_selections(b):
 @guard
 def day_tab():
     today = datetime.now(TZ).date()
-    view = st.segmented_control("Görünüm", ["Bugünün kuponları", "Geçmiş sonuçlar ✅❌"], default="Bugünün kuponları",
-                                label_visibility="collapsed") or "Bugünün kuponları"
-    c = st.columns(3)
-    with_nba = c[0].toggle("NBA dahil", value=True)
-    with_props = c[1].toggle("NBA oyuncu kuponları", value=True, help="Her maç için oyuncu kayıtları çekilir; ilk seferde yavaşlatır.")
-    unit = c[2].number_input("Birim bahis (TL)", min_value=1.0, value=10.0, step=5.0)
-    if view.startswith("Bugün"):
-        day = st.date_input("Gün", today, min_value=today, max_value=today + timedelta(days=7), format="DD.MM.YYYY", key="dd")
+    view = st.segmented_control("Görünüm", ["Kuponlar", "Geçmiş sonuçlar ✅❌"], default="Kuponlar",
+                                label_visibility="collapsed") or "Kuponlar"
+    with st.expander("⚙️ Kupon ayarları", expanded=False):
+        c = st.columns(3)
+        with_nba = c[0].toggle("NBA dahil", value=True, key="o_nba")
+        with_props = c[1].toggle("NBA oyuncu kuponları", value=True, key="o_props",
+                                 help="Her maç için oyuncu kayıtları çekilir; ilk seferde yavaşlatır.")
+        unit = c[2].number_input("Birim bahis (TL)", min_value=1.0, value=10.0, step=5.0, key="o_unit")
+    if view == "Kuponlar":
+        day = day_pick("dd", show=False)
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
             b, n, errs, hot, started = c_day_bundle(day, tuple(leagues), market_w, odds_key, with_nba, with_props,
                                                      int(datetime.now(TZ).timestamp() // 300))
-        st.caption(f"{n} maç analiz edildi" + (f", {errs} maç verisi alınamadı" if errs else "") + ". 10 dk önbellekte tutulur.")
+        if errs:
+            st.caption(f"{errs} maçın verisi alınamadı.")
         if started:
             st.caption(f"{started} maç bu arada başladığı için önerilerden çıkarıldı.")
         if b is None:
@@ -1560,6 +1587,7 @@ def day_tab():
             return
         if snap_save(day, b):
             st.caption("Bu günün ilk kupon önerileri sonuç takibi için kaydedildi.")
+        day_summary(day, b, n, hot)
         show_bundle(b, unit)
         st.markdown("#### 🔥 Son saatlerde oranı düşen maçlar")
         if hot:
@@ -1573,9 +1601,9 @@ def day_tab():
         st.caption("Olasılıklar maçlar bağımsız varsayılarak çarpılır. Yüksek oranlı kuponlar çoğu zaman kaybeder. "
                    "Kaybetmeyi göze alabileceğiniz tutarla oynayın.")
         return
-    day = st.date_input("Hangi günün kuponları?", today - timedelta(days=1), min_value=today - timedelta(days=7), max_value=today,
-                        format="DD.MM.YYYY", key="rd")
     karne_view()
+    st.markdown("**Hangi günün kuponları?**")
+    day = day_pick("rd", past=True)
     b = snap_load(day)
     if b:
         st.success("O gün önerilen kuponlar (kayıtlı ilk öneri) değerlendiriliyor.")
@@ -1604,6 +1632,21 @@ def day_tab():
           ("⏳ Bekleyen", f"{sum(1 for x in sg + kp if x is None)}")])
     karne_save(day, results.scorecard(b, R))
     show_bundle(b, unit, R)
+
+
+def day_summary(day, b, n, hot):
+    """Günün tek bakışta özeti."""
+    israr = len(b.get("israr") or [])
+    tek = len(b.get("top") or [])
+    kom = len(b.get("kombine") or []) + len(b.get("kombine_nba") or [])
+    best = max(b.get("top") or [], key=lambda x: x["Değer"], default=None)
+    pills = [(f"{n} maç analiz edildi", ""), (f"💎 {israr} ısrarlı", "g" if israr else ""), (f"⭐ {tek} değer bahsi", "g" if tek else ""),
+             (f"🎟️ {kom} kombine", ""), (f"🔥 {len(hot or [])} oran düşüşü", "r" if hot else "")]
+    st.markdown(f"<div class='cp'><div class='t'><b>📅 {trdate(day)}</b><i>günün özeti</i></div>"
+                + (f"<div class='ds'>En değerli seçim: {html.escape(best['Maç'])} · <b>{html.escape(best['Bahis'])}</b> @ {best['Oran']:.2f} "
+                   f"(değer {best['Değer'] * 100:+.0f}%)</div>" if best else "<div class='ds'>Bugün değer eşiğini geçen seçim yok.</div>")
+                + "<div class='pills'>" + "".join(f"<span class='pill {c}'>{html.escape(t)}</span>" for t, c in pills) + "</div></div>",
+                unsafe_allow_html=True)
 
 
 def snap_save(day, b):
