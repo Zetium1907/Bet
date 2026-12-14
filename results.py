@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v16"
+__version__ = "v20"
 
 import json
 import math
@@ -247,6 +247,69 @@ def clv(sel, res):
     ck = close_key(sel)
     co = (res.get("close") or {}).get(ck) if ck else None
     return sel["Oran"] / co - 1 if co else None
+
+
+CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu"]
+
+
+def scorecard(b, R, unit=1.0):
+    """Bir günün önerilerinin türe göre karnesi: {tür: [seçim, tutan, beklenen tutan (Σp), birim kâr, sonuçlanan kupon, tutan kupon]}"""
+    out = {c: [0, 0, 0.0, 0.0, 0, 0] for c in CATS}
+
+    def single(cat, x):
+        s = settle(x, R.get(x["mid"]))
+        if s is None or s == "iade":
+            return
+        o = out[cat]
+        o[0] += 1
+        o[1] += 1 if s is True else 0
+        o[2] += x["p"]
+        o[3] += (x["Oran"] - 1) if s is True else -1
+
+    for x in b.get("israr") or []:
+        single("💎 Israrlı", x)
+    for x in b.get("top") or []:
+        single("⚽ Tekli" if x["Spor"] == "⚽" else "🏀 Tekli", x)
+
+    def combo(cat, k):
+        rows, status, odds = grade_combo(k, R)
+        if status is None or status == "iade":
+            return
+        o = out[cat]
+        o[4] += 1
+        o[5] += 1 if status is True else 0
+        o[3] += (odds - 1) if status is True else -1
+        for c in k["secimler"]:
+            s = settle(c, R.get(c["mid"]))
+            if s in (True, False):
+                o[0] += 1
+                o[1] += 1 if s is True else 0
+                o[2] += c["p"]
+    for _, _, k in b.get("kombine") or []:
+        combo("⚽ Kombine", k)
+    for _, _, k in b.get("kombine_nba") or []:
+        combo("🏀 Kombine", k)
+    for _, _, k in b.get("props") or []:
+        combo("🏀 Oyuncu", k)
+    for _, k in b.get("stat") or []:
+        combo("⚽ İstatistik", k)
+    for _, sc in b.get("system") or []:
+        if not sc:
+            continue
+        _, status, hits, payout, cost = grade_system(sc, R, 1.0)
+        if status is None:
+            continue
+        o = out["⚽ Sistem"]
+        o[4] += 1
+        o[5] += 1 if status else 0
+        o[3] += (payout - cost) / max(cost, 1e-9) if cost else 0
+        for c in sc["secimler"]:
+            s = settle(c, R.get(c["mid"]))
+            if s in (True, False):
+                o[0] += 1
+                o[1] += 1 if s is True else 0
+                o[2] += c["p"]
+    return {k: v for k, v in out.items() if v[0] or v[4]}
 
 
 def roi(b, R, unit):
