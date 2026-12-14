@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v20"
+__version__ = "v21"
 
 import math
 import statistics as stx
@@ -148,6 +148,149 @@ def apply_news(profiles, news):
             if (side, p["id"]) in flagged and not is_out(p) and not is_doubt(p):
                 p["status"] = "questionable (habere göre)"
     return profiles
+
+
+# ================================================================ rakip zaafları (pozisyona göre savunma)
+def poscat(p):
+    """ESPN pozisyonu → G (guard), F (forvet/kanat), C (pivot)."""
+    p = (p or "").upper()
+    if "C" in p:
+        return "C"
+    if "F" in p:
+        return "F"
+    return "G"
+
+
+DSTATS = ("PTS", "REB", "AST", "3PM")
+
+
+def box_lines(summary):
+    """Bir maçın oyuncu satırları → [(takım_id, pozisyon, MIN, PTS, REB, AST, 3PM)]"""
+    out = []
+    for team in ((summary or {}).get("boxscore") or {}).get("players") or []:
+        tid = str((team.get("team") or {}).get("id"))
+        for blk in team.get("statistics") or []:
+            lbl = blk.get("labels") or blk.get("names") or []
+            idx = {l: i for i, l in enumerate(lbl)}
+            for a in blk.get("athletes") or []:
+                ss = a.get("stats") or []
+                if a.get("didNotPlay") or not ss:
+                    continue
+
+                def g(l, made=False):
+                    i = idx.get(l)
+                    if i is None or i >= len(ss):
+                        return 0.0
+                    v = str(ss[i]).split("-")[0] if made else str(ss[i])
+                    return _f(v)
+                mn = g("MIN")
+                if mn <= 0:
+                    continue
+                pos = poscat(((a.get("athlete") or {}).get("position") or {}).get("abbreviation"))
+                out.append((tid, pos, mn, g("PTS"), g("REB"), g("AST"), g("3PT", True)))
+    return out
+
+
+def defense_tables(games_by_team):
+    """games_by_team: {takım_id: [maç özetleri]} → {takım_id: {'n': maç, pos: {stat: çarpan}, 'all': {stat: çarpan}}}
+    Çarpan = o takıma karşı oynayan oyuncuların dakika başına üretimi / ligdeki aynı pozisyonun dakika başına üretimi.
+    Az veride 1'e çekilir (gürültüyü kesmek için), ±%12 ile sınırlı."""
+    base_m, base_s = {}, {}
+    per = {}
+    seen = set()
+    for tid, games in games_by_team.items():
+        acc = per.setdefault(tid, {"n": 0, "m": {}, "s": {}})
+        for S in games:
+            lines = box_lines(S)
+            if not lines:
+                continue
+            acc["n"] += 1
+            gid = str(((S.get("header") or {}).get("id")))
+            for (t, pos, mn, *vals) in lines:
+                if gid not in seen:
+                    base_m[pos] = base_m.get(pos, 0) + mn
+                    for k, v in zip(DSTATS, vals):
+                        base_s[(pos, k)] = base_s.get((pos, k), 0) + v
+                if t != tid:  # rakip oyuncular = bu takımın yedirdikleri
+                    acc["m"][pos] = acc["m"].get(pos, 0) + mn
+                    for k, v in zip(DSTATS, vals):
+                        acc["s"][(pos, k)] = acc["s"].get((pos, k), 0) + v
+            seen.add(gid)
+    out = {}
+    for tid, acc in per.items():
+        if acc["n"] < 5:
+            continue
+        res = {"n": acc["n"]}
+        tm = sum(acc["m"].values()) or 1
+        allf = {}
+        for k in DSTATS:
+            exp_ = sum(acc["m"].get(p, 0) * base_s.get((p, k), 0) / max(base_m.get(p, 1), 1) for p in ("G", "F", "C"))
+            allf[k] = sum(acc["s"].get((p, k), 0) for p in ("G", "F", "C")) / max(exp_, 1e-6)
+        for p in ("G", "F", "C"):
+            m = acc["m"].get(p, 0)
+            res[p] = {}
+            for k in DSTATS:
+                rate = acc["s"].get((p, k), 0) / max(m, 1)
+                br = base_s.get((p, k), 0) / max(base_m.get(p, 1), 1)
+                raw = rate / br if br > 0 else 1.0
+                if k == "PTS":  # genel sayı savunması zaten maçın beklenen skorunda var: yalnız pozisyon farkı alınır
+                    raw = raw / max(allf["PTS"], 1e-6)
+                K = 900 if k in ("PTS", "REB") else 1300
+                f = 1 + (raw - 1) * m / (m + K)
+                res[p][k] = max(0.88, min(1.12, f))
+        res["all"] = {k: max(0.9, min(1.1, 1 + (v - 1) * tm / (tm + 2500))) for k, v in allf.items()}
+        out[tid] = res
+    return out
+
+
+DNAME = {"G": "guardlara", "F": "forvetlere", "C": "pivotlara"}
+SNAME = {"PTS": "sayı", "REB": "ribaund", "AST": "asist", "3PM": "üçlük"}
+
+
+def weakness_notes(tab):
+    """Bir takımın savunma zaafları/güçleri (kısa metinler)."""
+    if not tab:
+        return []
+    out = []
+    for p in ("G", "F", "C"):
+        for k in ("PTS", "REB", "AST"):
+            f = tab[p][k]
+            if abs(f - 1) >= 0.04:
+                out.append((abs(f - 1), f"{DNAME[p].capitalize()} %{abs(f - 1) * 100:.0f} {'fazla' if f > 1 else 'az'} {SNAME[k]} yediriyor"))
+    f3 = tab["all"]["3PM"]
+    if abs(f3 - 1) >= 0.04:
+        out.append((abs(f3 - 1), f"Rakibe %{abs(f3 - 1) * 100:.0f} {'fazla' if f3 > 1 else 'az'} üçlük attırıyor"))
+    return [t for _, t in sorted(out, reverse=True)[:5]]
+
+
+def matchup_factor(pl, k, opp_tab, opp_profiles):
+    """Oyuncunun bu maçtaki rakip zaafı çarpanı ve açıklamaları."""
+    pos = poscat(pl.get("pos"))
+    f, notes = 1.0, []
+    if opp_tab:
+        if k == "PRA":
+            v = (opp_tab[pos]["PTS"] * pl["PTS"]["season"] + opp_tab[pos]["REB"] * pl["REB"]["season"] + opp_tab[pos]["AST"] * pl["AST"]["season"]) / \
+                max(pl["PTS"]["season"] + pl["REB"]["season"] + pl["AST"]["season"], 1e-6)
+        elif k == "3PM":
+            v = 0.5 * opp_tab["all"]["3PM"] + 0.5 * opp_tab[pos]["3PM"]
+        else:
+            v = opp_tab[pos][k]
+        f *= v
+        if abs(v - 1) >= 0.03:
+            notes.append(f"rakip {DNAME[pos]} {SNAME.get(k, k)} {'yediriyor' if v > 1 else 'yedirmiyor'} {(v - 1) * 100:+.0f}%")
+    rot = rotation(opp_profiles or [])
+    # rakibin eksik savunmacısı: aynı pozisyondaki ilk 5 oyuncusu yok
+    gone = [p for p in rot if is_out(p) and p.get("MIN", 0) >= 24 and poscat(p.get("pos")) == pos and (p.get("days_off") or 99) < 12]
+    if gone and k in ("PTS", "REB", "PRA"):
+        b = 1.05 if pos == "C" else 1.03
+        f *= b
+        notes.append(f"rakipte {gone[0]['name']} yok {(b - 1) * 100:+.0f}%")
+    # rakip yorgun: art arda ikinci maç
+    offs = [p.get("days_off") for p in rot if p.get("days_off") is not None]
+    if offs and min(offs) < 1.3 and k in ("PTS", "PRA", "3PM"):
+        f *= 1.025
+        notes.append("rakip B2B +3%")
+    return max(0.85, min(1.15, f)), notes
 
 
 # ================================================================ oyuncu profili
@@ -306,7 +449,7 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
 
 
 # ================================================================ oyuncu çizgileri
-def player_props(game, profiles, prop_lines=None):
+def player_props(game, profiles, prop_lines=None, defense=None):
     """Her rotasyon oyuncusu için PTS/REB/AST/PRA/3PM projeksiyonu, çizgi, olasılık, son 10 maç isabeti ve derece."""
     out = []
     spread = game.get("spread")
@@ -340,7 +483,9 @@ def player_props(game, profiles, prop_lines=None):
                 else:
                     lost_share = lost[k] / tot[k]
                 boost = 1 + min(0.2, 0.6 * lost_share * min(1.2, pl["MIN"] / 30))
-                mu = base * e * boost * blow * b2b * split * (0.5 + 0.5 * trend)
+                opp = "away" if side == "home" else "home"
+                mf, mnotes = matchup_factor(pl, k, (defense or {}).get(opp), profiles.get(opp))
+                mu = base * e * boost * blow * b2b * split * (0.5 + 0.5 * trend) * mf
                 sd0 = max(st["sd"], math.sqrt(max(mu, 0.5)) * (1.0 if k in ("PTS", "PRA") else 0.9), 0.8)
                 per_min = mu / max(pl["MIN"], 8)
                 sd = math.sqrt(sd0 ** 2 + (per_min * MIN_SD) ** 2)  # oyun süresi belirsizliği de eklenir
@@ -379,6 +524,7 @@ def player_props(game, profiles, prop_lines=None):
                     notes.append("B2B")
                 if abs(trend - 1) > 0.05:
                     notes.append(f"son 5 maç dakikası {(trend - 1) * 100:+.0f}%")
+                notes += mnotes
                 if is_doubt(pl):
                     notes.append(f"durumu: {pl['status']}")
                 out.append({"pid": pl["id"], "Takım": team.get("abbr"), "Oyuncu": pl["name"], "İstatistik": k,
