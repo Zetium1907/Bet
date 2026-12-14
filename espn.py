@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-__version__ = "v15"
+__version__ = "v21"
 
 import hashlib
 import json
@@ -215,6 +215,20 @@ def nba_standings():
             st = {s.get("name"): s.get("value") for s in e.get("stats") or []}
             out[str((e.get("team") or {}).get("id"))] = st
     return out
+
+
+def nba_team_schedule(tid):
+    """Takımın bu sezonki maçları → [{'id','date','done'}] (eskiden yeniye)."""
+    try:
+        d = get(f"{SITE}/basketball/nba/teams/{tid}/schedule", ttl=6 * 3600) or {}
+    except DataError:
+        return []
+    out = []
+    for ev in d.get("events") or []:
+        comp = (ev.get("competitions") or [{}])[0]
+        stt = ((comp.get("status") or ev.get("status") or {}).get("type") or {})
+        out.append({"id": str(ev.get("id")), "date": ev.get("date"), "done": bool(stt.get("completed")) or stt.get("state") == "post"})
+    return sorted(out, key=lambda x: x["date"] or "")
 
 
 def nba_roster(tid):
