@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v15"
+__version__ = "v20"
 
 import math
 import statistics as stx
@@ -186,6 +186,10 @@ def rotation(profiles):
 
 
 # ================================================================ maç modeli
+NBA_MARKET_W = 0.80
+MIN_SD = 4.5  # dakika belirsizliği (dk): rotasyon, faul, fark açılması
+
+
 def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
     T, comp = game_teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -238,7 +242,7 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
     spread = next((b["spread"] for b in bk if b.get("spread") is not None), None)
     total = next((b["line"] for b in bk if b.get("line")), None)
     m_mkt = -spread if spread is not None else None
-    w = market_w
+    w = max(market_w, NBA_MARKET_W)  # NBA piyasası çok verimli: modelin payı sınırlı
     mismatch = (total and abs(total - t_model) > 20) or (m_mkt is not None and abs(m_mkt - m_model) > 12)
     if mismatch:
         w = max(w, 0.9)  # büyük ayrışmada piyasa çoğu zaman haklıdır
@@ -326,7 +330,8 @@ def player_props(game, profiles, prop_lines=None):
                 st = pl[k]
                 if st["season"] < (0.8 if k == "3PM" else 1.5):
                     continue
-                base = 0.45 * st["L10"] + 0.35 * st["season"] + 0.20 * st["L5"]
+                # ortalamaya dönüş: sıcak/soğuk seriler kalıcı değildir, sezon ortalaması ağır basar
+                base = 0.55 * st["season"] + 0.30 * st["L10"] + 0.15 * st["L5"]
                 ha = st["home"] if side == "home" else st["away"]
                 split = max(0.93, min(1.07, 1 + 0.3 * (ha / st["season"] - 1))) if ha and st["season"] else 1.0
                 e = {"PTS": env, "AST": 1 + 0.7 * (env - 1), "REB": 1 + 0.3 * (env - 1), "3PM": env, "PRA": 1 + 0.75 * (env - 1)}[k]
@@ -336,13 +341,18 @@ def player_props(game, profiles, prop_lines=None):
                     lost_share = lost[k] / tot[k]
                 boost = 1 + min(0.2, 0.6 * lost_share * min(1.2, pl["MIN"] / 30))
                 mu = base * e * boost * blow * b2b * split * (0.5 + 0.5 * trend)
-                sd = max(st["sd"], math.sqrt(max(mu, 0.5)) * (1.0 if k in ("PTS", "PRA") else 0.9), 0.8)
+                sd0 = max(st["sd"], math.sqrt(max(mu, 0.5)) * (1.0 if k in ("PTS", "PRA") else 0.9), 0.8)
+                per_min = mu / max(pl["MIN"], 8)
+                sd = math.sqrt(sd0 ** 2 + (per_min * MIN_SD) ** 2)  # oyun süresi belirsizliği de eklenir
                 li = lines.get(k)
                 if li:
                     line, o_over, o_under, bm, real = li["line"], li.get("over"), li.get("under"), li.get("bm"), True
                 else:
                     line, o_over, o_under, bm, real = math.floor(st["season"]) + 0.5, None, None, None, False
                 p_over = 1 - Phi((line - mu) / sd)
+                if real and o_over and o_under:  # piyasa çizgisi gerçekse model ile piyasanın marjsız olasılığı harmanlanır
+                    mo = (1 / o_over) / (1 / o_over + 1 / o_under)
+                    p_over = 0.5 * p_over + 0.5 * mo
                 over = p_over >= 0.5
                 prob = p_over if over else 1 - p_over
                 odd = (o_over if over else o_under) or 1.87
