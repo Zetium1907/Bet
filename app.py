@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v20"
-REQUIRED = {"espn": "v15", "soccer": "v19", "nba": "v20", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v21"
+REQUIRED = {"espn": "v21", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -831,6 +831,16 @@ def c_nba_events(day):
     return espn.nba_events(day)
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def c_nba_defense(*tids):
+    """Takımların son 15 maçının kutu skorlarından pozisyona göre savunma tabloları (rakip zaafları)."""
+    games = {}
+    for tid in tids:
+        ids = [x["id"] for x in espn.nba_team_schedule(tid) if x["done"]][-15:]
+        games[str(tid)] = [s for s in espn.pmap(lambda i: espn.nba_summary(i, ttl=14 * 86400), ids, workers=8) if s]
+    return nba.defense_tables(games)
+
+
 @st.cache_data(ttl=3 * 3600, show_spinner=False)
 def c_team_profiles(tid, inj_items, kickoff):
     inj = dict(inj_items)
@@ -860,10 +870,14 @@ def c_nba_analysis(ev, mw, key, nonce):
     books = espn.espn_odds_list(S, ev) + (espn.oddsapi_nba_books(key, T["home"]["name"], T["away"]["name"], ko) if key else [])
     g = nba.analyze_game(ev, S, espn.nba_standings(), books, profiles, mw)
     lines = espn.oddsapi_nba_props(key, T["home"]["name"], T["away"]["name"], ko) if key else {}
-    props = nba.player_props(g, profiles, lines)
+    try:
+        defense = c_nba_defense(T["home"]["id"], T["away"]["id"])
+    except Exception:
+        defense = {}
+    props = nba.player_props(g, profiles, lines, defense)
     espn.record_odds(ev["id"], books)
     return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines), "steam": espn.steam(ev["id"], books),
-            "news": news,
+            "news": news, "defense": defense,
             "eid": ev["id"],
             "margins": [(b["bm"], espn.margin(b)) for b in books if espn.margin(b) is not None]}
 
@@ -909,6 +923,7 @@ def show_nba(d):
     kpis([("Beklenen skor (Ev – Dep)", f"{g['exp'][0]:.0f} – {g['exp'][1]:.0f}"), (f"🏠 {H['abbr']} kazanır", pct(g["p_home"])),
           (f"✈️ {A['abbr']} kazanır", pct(1 - g["p_home"])), ("Handikap", f"{H['abbr']} {g['spread']:+g}" if g["spread"] is not None else "—"),
           ("Toplam çizgi", f"{g['total']:g}" if g["total"] else "—"), ("Beklenen toplam", f"{g['mu_t']:.0f}")])
+    defense_panel(d)
     nw = d.get("news")
     if nw is not None:
         bad = [n for n in nw if n["Durum"].startswith("⚠️")]
@@ -1167,6 +1182,39 @@ def build_bundle(pool):
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
              "ozel": "Yarı pazarları sistemi: İY/2Y 1.5 üst, İY/2Y KG, KG & 2.5 üst …",
              "surpriz": "Sürpriz sistem: iki yarı da 1.5 üst / iki takım da iki yarıda gol"}
+
+
+def defense_panel(d):
+    """🛡️ Rakip zaafları: her takımın savunmasının pozisyonlara göre yedirdikleri ve bundan en çok etkilenen oyuncular."""
+    dv = d.get("defense") or {}
+    g = d["g"]
+    if not dv:
+        return
+    with st.expander("🛡️ Rakip zaafları (pozisyona göre savunma)", expanded=False):
+        for side in ("home", "away"):
+            tm = g[side]
+            tab = dv.get(str(tm.get("id")))
+            if not tab:
+                continue
+            notes = nba.weakness_notes(tab)
+            other = g["away" if side == "home" else "home"]
+            rows = "".join(
+                f"<div class='leg'><div class='m'>{lbl}</div><div class='b'>"
+                + " · ".join(f"{nba.SNAME[k]} {(tab[p][k] - 1) * 100:+.0f}%" for k in ("PTS", "REB", "AST")) + "</div></div>"
+                for p, lbl in (("G", "Guardlara"), ("F", "Forvetlere"), ("C", "Pivotlara")))
+            hits = sorted([r for r in d["props"] if r["side"] != side and "rakip" in (r.get("Not") or "")],
+                          key=lambda r: -abs(r["Tahmin"] / max(r["Sezon"], 0.1) - 1))[:4]
+            st.markdown(f"<div class='cp'><div class='t'><b>🛡️ {html.escape(tm.get('name') or '')} savunması</b><i>son {tab['n']} maç</i></div>"
+                        + (f"<div class='ds'>{html.escape(' · '.join(notes))}</div>" if notes else "<div class='ds'>Belirgin zaaf yok.</div>")
+                        + rows
+                        + ("<div class='pills'>" + "".join(
+                            f"<span class='pill {'g' if r['Tahmin'] > r['Sezon'] else 'r'}'>{html.escape(r['Oyuncu'])} {r['İstatistik']}: "
+                            f"{r['Sezon']:.1f} → {r['Tahmin']:.1f}</span>" for r in hits) + "</div>" if hits else "")
+                        + "</div>", unsafe_allow_html=True)
+        st.caption("Rakip oyuncuların bu takıma karşı dakika başına ürettiği, ligdeki aynı pozisyonun ortalamasıyla karşılaştırılır. "
+                   "Az maçlık veri ortalamaya çekilir, etki ±%12 ile sınırlıdır. Ayrıca rakipte eksik ilk 5 oyuncusu (özellikle pivot) "
+                   f"ve rakibin art arda ikinci maçı hesaba katılır. Yeşil: {html.escape(g['home'].get('abbr') or '')}/"
+                   f"{html.escape(g['away'].get('abbr') or '')} oyuncusunun bu maçtaki tahmini sezon ortalamasının üstünde.")
 
 
 def lineup_panel(a):
