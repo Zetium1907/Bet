@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v23"
+APP_VERSION = "v24"
 REQUIRED = {"espn": "v21", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
 
 
@@ -105,6 +105,16 @@ background:linear-gradient(160deg,rgba(22,58,122,.9),rgba(8,26,58,.9));box-shado
 .leg .d{font-size:.74rem;opacity:.8}
 .leg .o{grid-row:1/4;grid-column:2;align-self:center;min-width:52px;text-align:center;border-radius:12px;padding:6px 8px;font-weight:800;
 font-variant-numeric:tabular-nums;background:rgba(46,226,122,.14);border:1px solid rgba(46,226,122,.55);color:#fff!important}
+.slot{position:sticky;top:0;z-index:2;margin:10px 0 4px;padding:4px 12px;border-radius:999px;display:inline-block;font-weight:800;
+background:var(--yel);color:var(--navy)!important;font-size:.85rem}.slot span{color:var(--navy)!important;font-weight:600;opacity:.8}
+[class*="st-key-ml_"] button{justify-content:flex-start!important;text-align:left!important;border-radius:14px!important;
+min-height:46px;padding:6px 12px!important;border:1px solid var(--line)!important;background:rgba(15,42,92,.75)!important}
+[class*="st-key-ml_"] button[kind="primary"],[class*="st-key-ml_"] button[data-testid="stBaseButton-primary"]{
+background:linear-gradient(90deg,rgba(46,226,122,.25),rgba(15,42,92,.9))!important;border:1.5px solid var(--grn)!important}
+[class*="st-key-ml_"] button p{text-align:left!important;font-size:.92rem}
+[class*="st-key-ml_"] button>div,[class*="st-key-ml_"] button [data-testid="stMarkdownContainer"]{justify-content:flex-start!important;width:100%}
+[class*="st-key-ml_"] button img{max-height:1.25em;vertical-align:middle;margin-right:2px}
+[class*="st-key-ml_"] [data-testid="stVerticalBlock"]{gap:.35rem}
 details.more summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--yel)!important;border-top:1px dashed var(--line);list-style:none}
 details.more summary::before{content:"▸ "}details.more[open] summary::before{content:"▾ "}
 .pills{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 6px;border-top:1px solid var(--line)}
@@ -549,6 +559,53 @@ def pick(label, ids, fmt, key):
         return st.radio(label, ids, key=key, format_func=fmt, label_visibility="collapsed")
 
 
+def _teams(e):
+    c = (e.get("competitions") or [{}])[0]
+    return {x.get("homeAway"): (x.get("team") or {}) for x in c.get("competitors") or []}
+
+
+def _img(url):
+    return f"![]({url}) " if url and str(url).startswith("http") else ""
+
+
+def match_list(key, evs, label, nba_=False):
+    """Maç listesi: başlama saatine göre şeritler, lig/takım logolu kartlar. Dokununca seçilir (klavye açılmaz)."""
+    ids = [e["id"] for e in evs]
+    if ss.get(key) not in ids:
+        ss[key] = ids[0]
+
+    def choose(i):
+        ss[key] = i
+    slots = {}
+    for e in evs:
+        slots.setdefault(espn.local_dt(e["date"]).strftime("%H:%M"), []).append(e)
+    h = min(90 + 80 * len(evs) + 34 * len(slots), 380)
+    with st.container(height=h, border=False, key=f"ml_{key}"):
+        for t, group in slots.items():
+            st.markdown(f"<div class='slot'>🕒 {t} <span>· {len(group)} maç</span></div>", unsafe_allow_html=True)
+            for e in group:
+                st.button(label(e), key=f"mb_{key}_{e['id']}", on_click=choose, args=(e["id"],), width="stretch",
+                          type="primary" if e["id"] == ss[key] else "secondary")
+    return ss[key]
+
+
+def soccer_card(e):
+    """İki satırlı maç kartı: ev sahibi üstte, deplasman altta; lig logosu ve adı küçük."""
+    tm = _teams(e)
+    h, w = tm.get("home", {}), tm.get("away", {})
+    hot = " 🔥" if _hot(e) else ""
+    return (f"{_img(h.get('logo'))}**{h.get('displayName')}**{hot}  \n"
+            f"{_img(w.get('logo'))}**{w.get('displayName')}** · {_img(e.get('_lglogo'))}:small[{SOCCER.get(e.get('_lg'), '')}]")
+
+
+def nba_card(e):
+    tm = _teams(e)
+    h, w = tm.get("home", {}), tm.get("away", {})
+    hot = " 🔥" if _hot(e) else ""
+    return (f"{_img(h.get('logo'))}**{h.get('displayName') or h.get('abbreviation')}**{hot}  \n"
+            f"{_img(w.get('logo'))}**{w.get('displayName') or w.get('abbreviation')}** · :small[deplasman]")
+
+
 def soccer_label(e):
     st_ = (e.get("status") or {}).get("type") or {}
     c = e["competitions"][0]
@@ -596,7 +653,7 @@ def soccer_pre():
         return
     ids = [e["id"] for e in evs]
     byid = {e["id"]: e for e in evs}
-    eid = pick("Maç", ids, lambda i: soccer_label(byid[i]), "pre_sel_s")
+    eid = match_list("pre_sel_s", evs, soccer_card)
     ev = next(e for e in evs if e["id"] == eid)
     c = st.columns(2)
     if c[0].button("Yenile (oran / kadro)", width="stretch"):
@@ -936,7 +993,7 @@ def nba_pre():
         st.info("Bu tarihte (TR saatiyle) NBA maçı yok. NBA maçları genelde gece 02:00–06:00 arası oynanır; bir sonraki günü deneyin.")
         return
     nb = {e["id"]: e for e in evs}
-    eid = pick("Maç", list(nb), lambda i: nba_label(nb[i]), "pre_sel_n")
+    eid = match_list("pre_sel_n", evs, nba_card, True)
     ev = next(e for e in evs if e["id"] == eid)
     if st.button("Yenile (oran / sakatlık)"):
         ss[f"n{eid}"] = ss.get(f"n{eid}", 0) + 1
