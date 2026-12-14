@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v21"
+APP_VERSION = "v22"
 REQUIRED = {"espn": "v21", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
 
 
@@ -240,11 +240,20 @@ def add_bet_ui(key, picks, title="➕ Oynadığım bahsi deftere ekle"):
         return
     with st.expander(title):
         with st.form(f"bf{key}", clear_on_submit=False, border=False):
-            i = st.selectbox("Bahis", range(len(picks)), key=f"bp{key}",
-                             format_func=lambda j: f"{picks[j]['Maç']} · {picks[j]['Bahis']} · {picks[j]['Oran']:.2f}"
-                             + (f" · asgari {ledger.min_odds(picks[j]['p']):.2f}" if picks[j].get("p") else ""))
+            one = len({p["Maç"] for p in picks}) == 1
+
+            def lbl(j):  # kısa etiket; tek maçsa maç adı tekrar edilmez
+                p = picks[j]
+                s = f"**{p['Bahis']}** · {p['Oran']:.2f}"
+                if p.get("p"):
+                    s += f" · asgari {ledger.min_odds(p['p']):.2f}"
+                return s if one else f"{s}  \n:small[{p['Maç']}]"
+            st.markdown(f"**Hangi bahsi oynadınız?**" + (f" · {html.escape(picks[0]['Maç'])}" if one else ""))
+            # klavye açmayan, kaydırılabilir liste (açılır kutu telefonda yazı alanı açıyor ve satırları kesiyordu)
+            with st.container(height=min(60 + 52 * len(picks), 280), border=True):
+                i = st.radio("Bahis", range(len(picks)), key=f"bp{key}", format_func=lbl, label_visibility="collapsed")
             c = st.columns(2)
-            odd = c[0].number_input("Oynadığınız oran (boş bırakırsanız önerilen oran)", min_value=0.0, value=0.0, step=0.05,
+            odd = c[0].number_input("Sitedeki oran (0 = önerilen)", min_value=0.0, value=0.0, step=0.05,
                                     key=f"bo{key}", help="Sitenizdeki oranı yazın; kâr/zarar buna göre hesaplanır.")
             stake = c[1].number_input("Tutar (TL)", min_value=1.0, value=10.0, step=5.0, key=f"bs{key}")
             ok = st.form_submit_button("Deftere ekle", type="primary", width="stretch")
