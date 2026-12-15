@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v21"
+__version__ = "v27"
 
 import math
 import statistics as stx
@@ -449,7 +449,7 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
 
 
 # ================================================================ oyuncu çizgileri
-def player_props(game, profiles, prop_lines=None, defense=None):
+def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
     """Her rotasyon oyuncusu için PTS/REB/AST/PRA/3PM projeksiyonu, çizgi, olasılık, son 10 maç isabeti ve derece."""
     out = []
     spread = game.get("spread")
@@ -469,6 +469,10 @@ def player_props(game, profiles, prop_lines=None, defense=None):
             b2b = 0.97 if (pl.get("days_off") or 9) < 1.3 else 1.0
             trend = max(0.85, min(1.15, pl["MIN5"] / pl["MIN"])) if pl["MIN"] else 1.0
             lines = (prop_lines or {}).get(" ".join(norm(pl["name"])), {})
+            try:  # 🤖 XGBoost (testte kazandığı istatistiklerde): temel tahmin + ev/dinlenme/süre eğilimi onun içinde
+                xp = ml(pl, side == "home", game.get("kickoff")) if ml else {}
+            except Exception:
+                xp = {}
             for k in STATS:
                 st = pl[k]
                 if st["season"] < (0.8 if k == "3PM" else 1.5):
@@ -485,7 +489,11 @@ def player_props(game, profiles, prop_lines=None, defense=None):
                 boost = 1 + min(0.2, 0.6 * lost_share * min(1.2, pl["MIN"] / 30))
                 opp = "away" if side == "home" else "home"
                 mf, mnotes = matchup_factor(pl, k, (defense or {}).get(opp), profiles.get(opp))
-                mu = base * e * boost * blow * b2b * split * (0.5 + 0.5 * trend) * mf
+                if k in xp:
+                    mu = xp[k][0] * e * boost * blow * mf
+                    mnotes = mnotes + [f"🤖 {'XGBoost' if xp[k][1] == 'xgb' else 'XGBoost+formül'} {xp[k][0]:.1f}"]
+                else:
+                    mu = base * e * boost * blow * b2b * split * (0.5 + 0.5 * trend) * mf
                 sd0 = max(st["sd"], math.sqrt(max(mu, 0.5)) * (1.0 if k in ("PTS", "PRA") else 0.9), 0.8)
                 per_min = mu / max(pl["MIN"], 8)
                 sd = math.sqrt(sd0 ** 2 + (per_min * MIN_SD) ** 2)  # oyun süresi belirsizliği de eklenir
