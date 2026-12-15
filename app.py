@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v25"
-REQUIRED = {"espn": "v25", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18", "euroleague": "v25"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v26"
+REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -507,7 +507,17 @@ def soccer_analysis_raw(ev, mw, key):
             lfx = {s_: soccer.lineup_effect(lu.get(s_), past[s_], T[s_]["id"], extra.roster(lg, T[s_]["id"])) for s_ in ("home", "away")}
         except Exception:
             lfx = None
-    res = soccer.analyze(ev, S, stand, books, wx, mw_eff, prev, xg, absn, ref, dc, rho, elo, sigma, share_, lfx)
+    xgbp = None
+    if ss.get("bt_on", True) and lg in backtest.FD:
+        try:
+            bm = espn._best_main(books) or {}
+            o3 = backtest.novig(bm.get("1"), bm.get("X"), bm.get("2")) if all(bm.get(k) for k in ("1", "X", "2")) else None
+            oo = backtest.novig(bm.get("Ü2.5"), bm.get("A2.5")) if bm.get("Ü2.5") and bm.get("A2.5") else None
+            xgbp = backtest.xgb_predict(lg, T["home"]["name"], T["away"]["name"], espn.local_dt(ev["date"]), o3, oo)
+        except Exception:
+            xgbp = None
+    res = soccer.analyze(ev, S, stand, books, wx, mw_eff, prev, xg, absn, ref, dc, rho, elo, sigma, share_, lfx, xgbp)
+    res["xgb"] = xgbp
     res["bt"], res["lineup_fx"] = bt, lfx
     if res.get("confirmed"):
         try:
@@ -1793,6 +1803,22 @@ LG_NAME = {"eng.1": "Premier League", "esp.1": "LaLiga", "ita.1": "Serie A", "ge
 VERDICT = {"güçlü": "🟢 Değer buluyor", "zayıf": "🟡 Sınırda", "değer yok": "🔴 Değer yok"}
 
 
+XMODE = {"cur": "mevcut model", "xgb": "XGBoost", "ens": "XGBoost+model"}
+
+
+def xgb_pill(r):
+    x = r.get("xgb")
+    if not x:
+        return ""
+    gain = x["cur"] - x[x["mode"]]
+    txt = (f"🤖 {XMODE[x['mode']]} kullanılıyor (isabet {x['cur']:.3f} → {x[x['mode']]:.3f})" if x["mode"] != "cur"
+           else f"🤖 XGBoost fark yaratmadı ({x['xgb']:.3f} vs {x['cur']:.3f})")
+    ou = x.get("ou")
+    if ou and ou["mode"] != "cur":
+        txt += f" · 2.5 Ü/A: {XMODE[ou['mode']]}"
+    return f"<span class='pill {'g' if gain > 0 else ''}'>{html.escape(txt)}</span>"
+
+
 @guard
 def test_tab():
     st.markdown("#### 🔬 Model testi (geçmiş maçlar)")
@@ -1827,8 +1853,14 @@ def test_tab():
                      f"<div class='ds'>{r['n']} maç test edildi · {r['bets']} değer bahsi</div>"
                      f"<div class='pills'><span class='pill {cls}'>{clv}</span><span class='pill {'g' if (r['roi'] or -1) > 0 else 'r'}'>{roi}</span>"
                      f"<span class='pill'>Oranlara güven %{r['best_w'] * 100:.0f}</span><span class='pill'>Belirsizlik ±%{r['sigma'] * 100:.0f}</span>"
-                     f"<span class='pill'>İsabet model {r['ll_model']:.3f} · piyasa {r['ll_close']:.3f}</span></div></div>")
+                     f"<span class='pill'>İsabet model {r['ll_model']:.3f} · piyasa {r['ll_close']:.3f}</span>"
+                     + xgb_pill(r) + "</div></div>")
     st.markdown("".join(html_), unsafe_allow_html=True)
+    if sv.get("xgb_error"):
+        st.caption(f"🤖 XGBoost adayı çalışmadı: {sv['xgb_error']}")
+    elif sv.get("xgb_meta"):
+        st.caption(f"🤖 XGBoost {sv['xgb_meta']['n']} maçla, sezon sezon ileriye doğru (geleceği görmeden) eğitildi ve her ligde mevcut "
+                   "modelle yarıştırıldı. Yalnız isabeti açıkça artırdığı liglerde kullanılır (log-loss en az 0.002 daha iyi).")
     with st.container(border=True):
         st.markdown("**Nasıl okunur?**")
         st.markdown("- **CLV** en önemli ölçüdür: model değer gördüğünde oran maça kadar düşmüş mü? Pozitifse model piyasanın önünde.\n"
