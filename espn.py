@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-__version__ = "v21"
+__version__ = "v25"
 
 import hashlib
 import json
@@ -602,12 +602,12 @@ def margin(book):
 
 
 
-def oddsapi_nba_books(key, home, away, kickoff):
-    """NBA maç oranları (galibiyet, handikap, toplam) çok siteden; Pinnacle dahil (~3 kredi, 3 saat önbellek)."""
+def oddsapi_nba_books(key, home, away, kickoff, sport="basketball_nba"):
+    """Basketbol maç oranları (galibiyet, handikap, toplam) çok siteden; Pinnacle dahil (~3 kredi, 3 saat önbellek)."""
     if not key:
         return []
     try:
-        evs = get(f"{ODDS_API}/sports/basketball_nba/odds",
+        evs = get(f"{ODDS_API}/sports/{sport}/odds",
                   {"apiKey": key, "regions": "eu", "markets": "h2h,spreads,totals", "oddsFormat": "decimal"}, ttl=3 * 3600) or []
     except DataError:
         return []
