@@ -11,7 +11,7 @@ Sonuç: her lig için en iyi "oranlara güven" ağırlığı ve modelin o ligde 
 """
 from __future__ import annotations
 
-__version__ = "v18"
+__version__ = "v26"
 
 import io
 import json
@@ -79,6 +79,7 @@ def load(lg, ss=None, fetch=None):
             "oH": _num(df, "PSH", "AvgH", "B365H"), "oD": _num(df, "PSD", "AvgD", "B365D"), "oA": _num(df, "PSA", "AvgA", "B365A"),
             "cH": _num(df, "PSCH", "AvgCH", "B365CH"), "cD": _num(df, "PSCD", "AvgCD", "B365CD"), "cA": _num(df, "PSCA", "AvgCA", "B365CA"),
             "mH": _num(df, "MaxH", "PSH"), "mD": _num(df, "MaxD", "PSD"), "mA": _num(df, "MaxA", "PSA"),
+            "hs": _num(df, "HS"), "as_": _num(df, "AS"), "hst": _num(df, "HST"), "ast": _num(df, "AST"),
             "oO": _num(df, "P>2.5", "Avg>2.5", "B365>2.5"), "oU": _num(df, "P<2.5", "Avg<2.5", "B365<2.5"),
             "cO": _num(df, "PC>2.5", "AvgC>2.5", "B365C>2.5"), "cU": _num(df, "PC<2.5", "AvgC<2.5", "B365C<2.5"),
             "season": s})
@@ -168,31 +169,77 @@ def novig(*odds):
 
 
 # ---------------------------------------------------------------- backtest
+# ---------------------------------------------------------------- özellikler (XGBoost için; yalnız maç öncesi bilinenler)
+class TeamState:
+    """Maçlar sırayla işlenir; her maçtan ÖNCE özellik okunur, SONRA durum güncellenir (geleceği görmez)."""
+
+    def __init__(self):
+        self.elo, self.hist, self.last = {}, {}, {}
+
+    def feats(self, h, a, d):
+        def last(t, n=5, where=None):
+            x = [m for m in self.hist.get(t, []) if where is None or m["home"] == where][-n:]
+            if not x:
+                return [np.nan] * 5
+            return [np.mean([m["pts"] for m in x]), np.mean([m["gf"] - m["ga"] for m in x]),
+                    np.nanmean([m["sf"] for m in x]) if any(np.isfinite(m["sf"]) for m in x) else np.nan,
+                    np.nanmean([m["sa"] for m in x]) if any(np.isfinite(m["sa"]) for m in x) else np.nan, len(x)]
+        eh, ea = self.elo.get(h, 1500.0), self.elo.get(a, 1500.0)
+        fh, fa = last(h), last(a)
+        hh, aa = last(h, 5, True), last(a, 5, False)
+        rh = (d - self.last[h]).days if h in self.last else np.nan
+        ra = (d - self.last[a]).days if a in self.last else np.nan
+        return [eh - ea, eh, ea] + fh[:4] + fa[:4] + [hh[0], aa[0], min(rh, 30) if rh == rh else rh, min(ra, 30) if ra == ra else ra]
+
+    def update(self, h, a, hg, ag, d, sh=np.nan, sa=np.nan):
+        eh, ea = self.elo.get(h, 1500.0), self.elo.get(a, 1500.0)
+        exp_ = 1 / (1 + 10 ** (-(eh + 60 - ea) / 400))
+        res = 1.0 if hg > ag else 0.5 if hg == ag else 0.0
+        k = 20 * (1 + math.log1p(abs(hg - ag)))
+        self.elo[h], self.elo[a] = eh + k * (res - exp_), ea - k * (res - exp_)
+        for t, gf, ga, sf, sa_, home in ((h, hg, ag, sh, sa, True), (a, ag, hg, sa, sh, False)):
+            pts = 3 if gf > ga else 1 if gf == ga else 0
+            self.hist.setdefault(t, []).append({"gf": gf, "ga": ga, "pts": pts, "sf": sf, "sa": sa_, "home": home})
+            self.hist[t] = self.hist[t][-12:]
+            self.last[t] = d
+
+
+FEATS = ["lh", "la", "pm1", "pmX", "pm2", "pmO", "mo1", "moX", "mo2", "moO", "elo_d", "elo_h", "elo_a",
+         "h_pts5", "h_gd5", "h_sot5", "h_sota5", "a_pts5", "a_gd5", "a_sot5", "a_sota5", "h_home_pts5", "a_away_pts5",
+         "rest_h", "rest_a", "lg", "month"]
+LG_ID = {lg: i for i, lg in enumerate(FD)}
+
+
+def feature_row(lg, lh, la, o, oou, st_feats, d):
+    pm = probs(lh, la)
+    o = o if o is not None else [np.nan] * 3
+    return [lh, la, pm[0], pm[1], pm[2], pm[3], o[0], o[1], o[2], oou[0] if oou is not None else np.nan] + list(st_feats) + [LG_ID.get(lg, -1), d.month]
+
+
 def run_league(lg, df):
-    """Haftalık yeniden kurulumla tüm maçları tahmin eder. → maç bazında tablo."""
+    """Haftalık yeniden kurulumla tüm maçları tahmin eder (+ XGBoost özellikleri). → maç bazında tablo."""
     rows = []
     start = df["date"].min() + timedelta(days=150)
-    days = sorted({d for d in df["date"] if d >= start})
-    if not days:
-        return pd.DataFrame()
+    stt = TeamState()
     cur, model = None, None
-    for d0 in days:
-        wk = d0 - timedelta(days=d0.weekday())
-        if wk != cur:
-            cur, model = wk, fit(df, wk)
-        if not model:
-            continue
-        for _, r in df[df["date"] == d0].iterrows():
-            if r["h"] not in model["ix"] or r["a"] not in model["ix"]:
-                continue
-            i, j = model["ix"][r["h"]], model["ix"][r["a"]]
-            lh = math.exp(model["mu"] + model["home"] + model["att"][i] + model["de"][j])
-            la = math.exp(model["mu"] + model["att"][j] + model["de"][i])
-            rows.append({"date": d0, "h": r["h"], "a": r["a"], "hg": r["hg"], "ag": r["ag"], "lh": lh, "la": la,
-                         "o": novig(r["oH"], r["oD"], r["oA"]), "c": novig(r["cH"], r["cD"], r["cA"]),
-                         "oou": novig(r["oO"], r["oU"]), "cou": novig(r["cO"], r["cU"]),
-                         "odds": (r["oH"], r["oD"], r["oA"]), "close": (r["cH"], r["cD"], r["cA"]),
-                         "oddsou": (r["oO"], r["oU"]), "closeou": (r["cO"], r["cU"])})
+    for _, r in df.iterrows():
+        d0 = r["date"]
+        f_st = stt.feats(r["h"], r["a"], d0)
+        if d0 >= start:
+            wk = d0 - timedelta(days=d0.weekday())
+            if wk != cur:
+                cur, model = wk, fit(df, wk)
+            if model and r["h"] in model["ix"] and r["a"] in model["ix"]:
+                i, j = model["ix"][r["h"]], model["ix"][r["a"]]
+                lh = math.exp(model["mu"] + model["home"] + model["att"][i] + model["de"][j])
+                la = math.exp(model["mu"] + model["att"][j] + model["de"][i])
+                o, oou = novig(r["oH"], r["oD"], r["oA"]), novig(r["oO"], r["oU"])
+                rows.append({"date": d0, "h": r["h"], "a": r["a"], "hg": r["hg"], "ag": r["ag"], "lh": lh, "la": la,
+                             "o": o, "c": novig(r["cH"], r["cD"], r["cA"]), "oou": oou, "cou": novig(r["cO"], r["cU"]),
+                             "odds": (r["oH"], r["oD"], r["oA"]), "close": (r["cH"], r["cD"], r["cA"]),
+                             "oddsou": (r["oO"], r["oU"]), "closeou": (r["cO"], r["cU"]), "season": r["season"],
+                             "X": feature_row(lg, lh, la, o, oou, f_st, d0)})
+        stt.update(r["h"], r["a"], r["hg"], r["ag"], d0, r.get("hst", np.nan), r.get("ast", np.nan))
     return pd.DataFrame(rows)
 
 
@@ -280,8 +327,176 @@ def evaluate(lg, res):
             "from": str(res["date"].min().date()), "to": str(res["date"].max().date())}
 
 
+# ---------------------------------------------------------------- XGBoost adayı
+XGB1 = CACHE / "xgb_1x2.json"
+XGBO = CACHE / "xgb_ou.json"
+
+
+def _ml():
+    try:
+        import xgboost as xgb  # noqa
+        return "xgb"
+    except Exception:
+        return None
+
+
+def _train(X, y, kind, Xv=None, yv=None, rounds=None):
+    import xgboost as xgb
+    p = {"max_depth": 3, "eta": 0.04, "subsample": 0.8, "colsample_bytree": 0.8, "min_child_weight": 10, "lambda": 5.0,
+         "nthread": 2, "verbosity": 0}
+    if kind == "1x2":
+        p.update({"objective": "multi:softprob", "num_class": 3, "eval_metric": "mlogloss"})
+    else:
+        p.update({"objective": "binary:logistic", "eval_metric": "logloss"})
+    dt = xgb.DMatrix(X, label=y, missing=np.nan)
+    if rounds:
+        return xgb.train(p, dt, num_boost_round=rounds), rounds
+    dv = xgb.DMatrix(Xv, label=yv, missing=np.nan)
+    bst = xgb.train(p, dt, num_boost_round=600, evals=[(dv, "v")], early_stopping_rounds=40, verbose_eval=False)
+    return bst, max(30, bst.best_iteration + 1)
+
+
+def _pred(bst, X):
+    import xgboost as xgb
+    return bst.predict(xgb.DMatrix(np.asarray(X, float), missing=np.nan))
+
+
+def xgb_stage(all_res, out, progress=None):
+    """Tüm liglerin maçlarıyla (havuz) sezon sezon ileriye doğru eğit-test et; lig bazında mevcut model / XGBoost / yarı-yarıya
+    karışımdan hangisinin daha isabetli olduğunu seç. Son modeli tüm veriyle eğitip kaydet."""
+    if not _ml():
+        out["xgb_error"] = "xgboost kurulu değil (requirements.txt'ye xgboost-cpu ekleyin)"
+        return
+    R = []
+    for lg, res in all_res.items():
+        ev = out["leagues"].get(lg) or {}
+        if res is None or res.empty or ev.get("error"):
+            continue
+        w, sg = ev["best_w"], ev["sigma"]
+        wo = (ev.get("ou") or {}).get("best_w", w)
+        for _, r in res.iterrows():
+            if r["o"] is None or r["c"] is None:
+                continue
+            P = probs(r["lh"], r["la"], -0.06, sg)
+            cur = w * np.asarray(r["o"]) + (1 - w) * P[:3]
+            curo = (wo * r["oou"][0] + (1 - wo) * P[3]) if r["oou"] is not None else np.nan
+            y = 0 if r["hg"] > r["ag"] else 1 if r["hg"] == r["ag"] else 2
+            R.append((lg, r["season"], r["date"], r["X"], y, float(r["hg"] + r["ag"] > 2.5), cur, curo, r["oou"] is not None))
+    if len(R) < 1500:
+        out["xgb_error"] = "XGBoost için yeterli maç yok"
+        return
+    R.sort(key=lambda t: t[2])
+    X = np.array([t[3] for t in R], float)
+    y = np.array([t[4] for t in R])
+    yo = np.array([t[5] for t in R])
+    has_o = np.array([t[8] for t in R])
+    seas = np.array([t[1] for t in R])
+    lgs = np.array([t[0] for t in R])
+    cur = np.array([t[6] for t in R])
+    curo = np.array([t[7] for t in R])
+    px = np.full((len(R), 3), np.nan)
+    po = np.full(len(R), np.nan)
+    rounds1, roundso = [], []
+    ss_ = sorted(set(seas))
+    for k, s in enumerate(ss_[1:], 1):
+        if progress:
+            progress(0.85 + 0.1 * k / len(ss_), "XGBoost")
+        tr = np.where(seas < s)[0]
+        te = np.where(seas == s)[0]
+        if len(tr) < 800 or not len(te):
+            continue
+        cut = int(len(tr) * 0.85)
+        b1, n1 = _train(X[tr[:cut]], y[tr[:cut]], "1x2", X[tr[cut:]], y[tr[cut:]])
+        rounds1.append(n1)
+        b1, _ = _train(X[tr], y[tr], "1x2", rounds=n1)
+        px[te] = _pred(b1, X[te])
+        tro = tr[has_o[tr]]
+        if len(tro) >= 800:
+            cut = int(len(tro) * 0.85)
+            bo, no = _train(X[tro[:cut]], yo[tro[:cut]], "ou", X[tro[cut:]], yo[tro[cut:]])
+            roundso.append(no)
+            bo, _ = _train(X[tro], yo[tro], "ou", rounds=no)
+            teo = te[has_o[te]]
+            if len(teo):
+                po[teo] = _pred(bo, X[teo])
+    ll3 = lambda Pm, yy: float(np.mean(-np.log(np.clip(Pm[np.arange(len(yy)), yy], 1e-6, 1))))
+    ll2 = lambda p, yy: float(np.mean(-(yy * np.log(np.clip(p, 1e-6, 1)) + (1 - yy) * np.log(np.clip(1 - p, 1e-6, 1)))))
+    for lg in set(lgs):
+        m = (lgs == lg) & ~np.isnan(px[:, 0])
+        if m.sum() < 150:
+            continue
+        ens = 0.5 * px[m] + 0.5 * cur[m]
+        r = {"n": int(m.sum()), "cur": ll3(cur[m], y[m]), "xgb": ll3(px[m], y[m]), "ens": ll3(ens, y[m])}
+        best = min(("cur", "xgb", "ens"), key=lambda k: r[k])
+        r["mode"] = best if r["cur"] - r[best] >= 0.002 else "cur"
+        mo = m & ~np.isnan(po) & ~np.isnan(curo)
+        if mo.sum() >= 150:
+            eo = 0.5 * po[mo] + 0.5 * curo[mo]
+            ro = {"n": int(mo.sum()), "cur": ll2(curo[mo], yo[mo]), "xgb": ll2(po[mo], yo[mo]), "ens": ll2(eo, yo[mo])}
+            bo_ = min(("cur", "xgb", "ens"), key=lambda k: ro[k])
+            ro["mode"] = bo_ if ro["cur"] - ro[bo_] >= 0.002 else "cur"
+            r["ou"] = ro
+        out["leagues"][lg]["xgb"] = r
+    # son model: tüm veriyle
+    n1 = int(np.median(rounds1)) if rounds1 else 200
+    b1, _ = _train(X, y, "1x2", rounds=n1)
+    b1.save_model(str(XGB1))
+    if has_o.sum() >= 800:
+        no = int(np.median(roundso)) if roundso else 200
+        bo, _ = _train(X[has_o], yo[has_o], "ou", rounds=no)
+        bo.save_model(str(XGBO))
+    out["xgb_meta"] = {"feats": FEATS, "n": int(len(R)), "t": time.time()}
+
+
+_STATE = {}
+
+
+def xgb_predict(lg, home, away, when, o1x2=None, oou=None):
+    """Canlı maç için XGBoost tahmini; yalnız testte mevcut modelden iyi çıktığı liglerde. → dict ya da None"""
+    s = saved() or {}
+    r = ((s.get("leagues") or {}).get(lg) or {}).get("xgb") or {}
+    m1, mo = r.get("mode", "cur"), (r.get("ou") or {}).get("mode", "cur")
+    if (m1 == "cur" and mo == "cur") or not XGB1.exists() or not _ml():
+        return None
+    import xgboost as xgb
+    from extra import best_match
+    day = when.date().isoformat()
+    key = (lg, day)
+    if key not in _STATE:
+        df = load(lg)
+        if df is None or df.empty:
+            return None
+        stt = TeamState()
+        for _, x in df.iterrows():
+            stt.update(x["h"], x["a"], x["hg"], x["ag"], x["date"], x.get("hst", np.nan), x.get("ast", np.nan))
+        _STATE[key] = (df, stt, fit(df, pd.Timestamp(when.replace(tzinfo=None))))
+    df, stt, model = _STATE[key]
+    if not model:
+        return None
+    teams = list(model["ix"])
+    h, a = best_match(home, teams), best_match(away, teams)
+    if not h or not a or h == a:
+        return None
+    i, j = model["ix"][h], model["ix"][a]
+    lh = math.exp(model["mu"] + model["home"] + model["att"][i] + model["de"][j])
+    la = math.exp(model["mu"] + model["att"][j] + model["de"][i])
+    d = pd.Timestamp(when.replace(tzinfo=None))
+    row = feature_row(lg, lh, la, o1x2, oou, stt.feats(h, a, d), d)
+    out = {"mode": m1, "mode_ou": mo, "names": (h, a)}
+    b1 = xgb.Booster()
+    b1.load_model(str(XGB1))
+    p = _pred(b1, [row])[0]
+    out.update({"1": float(p[0]), "X": float(p[1]), "2": float(p[2])})
+    if mo != "cur" and XGBO.exists():
+        bo = xgb.Booster()
+        bo.load_model(str(XGBO))
+        out["Ü2.5"] = float(_pred(bo, [row])[0])
+    return out
+
+
 def run_all(lgs=None, fetch=None, progress=None):
     out = {"t": time.time(), "leagues": {}}
+    all_res = {}
     lgs = [lg for lg in (lgs or FD) if lg in FD]
     for i, lg in enumerate(lgs):
         if progress:
@@ -291,10 +506,16 @@ def run_all(lgs=None, fetch=None, progress=None):
             if df is None or len(df) < 200:
                 out["leagues"][lg] = {"lg": lg, "error": "veri alınamadı"}
                 continue
-            ev = evaluate(lg, run_league(lg, df))
+            res = run_league(lg, df)
+            all_res[lg] = res
+            ev = evaluate(lg, res)
             out["leagues"][lg] = ev or {"lg": lg, "error": "yetersiz maç"}
         except Exception as e:
             out["leagues"][lg] = {"lg": lg, "error": f"{type(e).__name__}: {e}"[:160]}
+    try:
+        xgb_stage(all_res, out, progress)
+    except Exception as e:
+        out["xgb_error"] = f"{type(e).__name__}: {e}"[:200]
     try:
         OUT.write_text(json.dumps(out, default=float))
     except Exception:
