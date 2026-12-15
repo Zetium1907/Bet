@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v19"
+__version__ = "v26"
 
 import math
 import re
@@ -73,6 +73,32 @@ def simulate(lh, la, rho=None, sigma=0.12, share=0.45, n=100_000, seed=0):
     hi = int(np.searchsorted(cdf, 0.95))
     return {"n": n, "sigma": sigma, "p": p, "special": spc, "top": top, "dist": [float(x) for x in dist],
             "range90": (lo, hi), "mean": (float((w * hg).sum()), float((w * ag).sum()))}
+
+
+def fit_lams(lh, la, rho, d_target, o_target=None, iters=5):
+    """Gol beklentilerini, P(1)−P(2) = d_target ve (varsa) P(Üst 2.5) = o_target olacak şekilde ayarlar (tüm pazarlar tutarlı kalsın)."""
+    def mp(x, y):
+        return market_probs(score_matrix(x, y, rho=rho))
+    for _ in range(iters):
+        if o_target is not None:  # toplamı ayarla, oran sabit
+            r = lh / (lh + la)
+            lo, hi = 0.8, 5.5
+            for _ in range(22):
+                t = (lo + hi) / 2
+                lo, hi = (t, hi) if mp(t * r, t * (1 - r))["Ü2.5"] < o_target else (lo, t)
+            t = (lo + hi) / 2
+            lh, la = t * r, t * (1 - r)
+        tot = lh + la  # oranı ayarla, toplam sabit
+        lo, hi = 0.05, 0.95
+        for _ in range(22):
+            r = (lo + hi) / 2
+            q = mp(tot * r, tot * (1 - r))
+            lo, hi = (r, hi) if q["1"] - q["2"] < d_target else (lo, r)
+        r = (lo + hi) / 2
+        lh, la = tot * r, tot * (1 - r)
+        if o_target is None:
+            break
+    return lh, la
 
 
 def market_probs(m):
@@ -325,7 +351,7 @@ def motivation(group, tid, name):
     return 0.0, txt
 
 
-def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None, elo=None, sigma=0.12, share=None, lineup_fx=None):
+def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_starters=None, xg=None, absn=None, ref=None, dc=None, rho=None, elo=None, sigma=0.12, share=None, lineup_fx=None, xgb=None):
     lg = ev.get("_lg")
     T, comp = teams(summary, ev)
     H, A = T.get("home", {}), T.get("away", {})
@@ -593,6 +619,23 @@ def analyze(ev, summary, standings, books, weather=None, market_w=0.6, prev_star
     mat = score_matrix(*lam, rho=rho_v)
     sim = simulate(lam[0], lam[1], rho_v, sigma, share, seed=int(str(ev.get("id") or 0)[-6:] or 0) if str(ev.get("id") or "").isdigit() else 0)
     probs = dict(sim["p"])  # 100.000 simülasyon (belirsizlik payıyla) — formülün tam sonucu yerine
+    if xgb and all(k in xgb for k in ("1", "X", "2")):
+        # 🤖 XGBoost: testte bu ligde daha isabetli çıktıysa (tek başına ya da mevcut modelle yarı yarıya) sonuç ona çekilir
+        w = 1.0 if xgb["mode"] == "xgb" else 0.5 if xgb["mode"] == "ens" else 0.0
+        wo = 1.0 if xgb.get("mode_ou") == "xgb" else 0.5 if xgb.get("mode_ou") == "ens" else 0.0
+        t1 = w * xgb["1"] + (1 - w) * probs["1"]
+        t2 = w * xgb["2"] + (1 - w) * probs["2"]
+        to = (wo * xgb["Ü2.5"] + (1 - wo) * probs["Ü2.5"]) if ("Ü2.5" in xgb and wo) else None
+        if w or to is not None:
+            before = (probs["1"], probs["X"], probs["2"])
+            lam = fit_lams(lam[0], lam[1], rho_v, t1 - t2, to)
+            mat = score_matrix(*lam, rho=rho_v)
+            sim = simulate(lam[0], lam[1], rho_v, sigma, share, seed=1)
+            probs = dict(sim["p"])
+            add("🤖 XGBoost", "Maç", f"Geçmiş maç testinde bu ligde {'XGBoost' if w == 1 else 'XGBoost + mevcut model karışımı'} daha isabetli "
+                f"çıktı → 1/X/2 %{before[0] * 100:.0f}/%{before[1] * 100:.0f}/%{before[2] * 100:.0f} → "
+                f"%{probs['1'] * 100:.0f}/%{probs['X'] * 100:.0f}/%{probs['2'] * 100:.0f}"
+                + (f", 2.5 üst %{probs['Ü2.5'] * 100:.0f}" if to is not None else ""), 0)
     if sigma > 0:
         add("100.000 maç simülasyonu", "Maç", f"Gol beklentisine ±%{sigma * 100:.0f} belirsizlik payıyla maç 100.000 kez oynatıldı; "
             f"uç olasılıklar törpülendi (ev kazanır %{market_probs(mat)['1'] * 100:.0f} → %{probs['1'] * 100:.0f})", 0)
