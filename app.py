@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v24"
-REQUIRED = {"espn": "v21", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v25"
+REQUIRED = {"espn": "v25", "soccer": "v19", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v18", "euroleague": "v25"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -48,6 +48,7 @@ import soccer  # noqa: E402
 import coupons  # noqa: E402
 import results  # noqa: E402
 import ledger  # noqa: E402
+import euroleague as elg  # noqa: E402
 import backtest  # noqa: E402
 import extra  # noqa: E402
 from espn import SOCCER, TZ, DataError  # noqa: E402
@@ -178,7 +179,9 @@ with st.sidebar:
 
 st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · {len(SOCCER)} lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
             "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
-sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA"], default="⚽ Futbol", label_visibility="collapsed") or "⚽ Futbol"
+sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA", "🇪🇺 EuroLeague"], default="⚽ Futbol",
+                             label_visibility="collapsed") or "⚽ Futbol"
+EL = sport.startswith("🇪🇺")
 NAV = ["⭐ Öneri", "📋 Maç önü", "🔴 Canlı", "📒 Defter", "🔬 Test", "ℹ️"]
 # Yalnız seçili bölüm çalışır (sekmelerde her dokunuşta hepsi baştan hesaplanıyordu → yavaşlık)
 nav = st.segmented_control("Bölüm", NAV, default=NAV[0], key="nav", label_visibility="collapsed") or NAV[0]
@@ -1630,6 +1633,9 @@ def day_tab():
         with_props = c[1].toggle("NBA oyuncu kuponları", value=True, key="o_props",
                                  help="Her maç için oyuncu kayıtları çekilir; ilk seferde yavaşlatır.")
         unit = c[2].number_input("Birim bahis (TL)", min_value=1.0, value=10.0, step=5.0, key="o_unit")
+    if view == "Kuponlar" and EL:
+        el_day(day_pick("de", show=False), unit)
+        return
     if view == "Kuponlar":
         day = day_pick("dd", show=False)
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
@@ -1946,16 +1952,224 @@ def book_tab():
             st.success(f"{len(add)} bahis eklendi.")
 
 
+# ================================================================ EUROLEAGUE
+@st.cache_data(ttl=600, show_spinner=False)
+def c_el_games():
+    return elg.games()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def c_el_pairs(n_played):
+    """Oynanmış tüm maçların istatistikleri (n_played değişince yenilenir)."""
+    return elg.played_stats(c_el_games())
+
+
+def _el_events(day):
+    now = datetime.now(TZ)
+    out = []
+    for g in c_el_games():
+        if g["date"].date() == day and not g["played"] and g["date"] > now:
+            out.append({"id": str(g["gc"]), "date": g["date"].isoformat(), "_g": g})
+    return out
+
+
+def el_card(e):
+    g = e["_g"]
+    return (f"{_img(g['home']['crest'])}**{g['home']['name']}**  \n{_img(g['away']['crest'])}**{g['away']['name']}** · "
+            f":small[{g['round'] or ''}. hafta]")
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def c_el_analysis(gc, key, nonce=0):
+    gs = c_el_games()
+    g = next((x for x in gs if x["gc"] == gc), None)
+    if not g:
+        return None
+    books = espn.oddsapi_nba_books(key, g["home"]["name"], g["away"]["name"], g["date"], sport="basketball_euroleague") if key else []
+    a = elg.analyze(g, gs, books)
+    if not a:
+        return None
+    pairs = c_el_pairs(sum(1 for x in gs if x["played"]))
+    base = elg.baseline(pairs)
+    dv = {s_: elg.defense(pairs, g[s_]["code"], base) for s_ in ("home", "away")}
+    m = a["model"]
+    team_avg = m["mu"]
+    a["players"] = {}
+    for s_, o_, ex in (("home", "away", a["exp"][0]), ("away", "home", a["exp"][1])):
+        a["players"][s_] = elg.projections(elg.player_table(pairs, g[s_]["code"]), ex, team_avg, dv[o_], g["date"])
+    a["defense"] = dv
+    a["books"] = [b["bm"] for b in books]
+    return a
+
+
+def el_rec_cards(a, only=None):
+    rows = []
+    for r in a["recs"]:
+        if only and not only(r):
+            continue
+        mo = ledger.min_odds(r["Olasılık"])
+        info = [pct(r["Olasılık"]), f"adil {r['Adil oran']:.2f}" if r.get("Adil oran") else ""]
+        pills = ""
+        if r.get("Oran"):
+            pills = (f"<span class='pill {'g' if r['Değer'] > 0 else 'r'}'>Değer {r['Değer'] * 100:+.0f}% @ {r['Oran']:.2f} "
+                     f"{html.escape(r['Site'] or '')}</span>")
+        rows.append(f"<div class='leg'><div class='m'>{' · '.join(info)}</div><div class='b'>{html.escape(r['Bahis'])}</div>"
+                    f"<div class='d'>{pills}</div><div class='o'>{mo:.2f}</div></div>")
+    return "".join(rows)
+
+
+@guard
+def el_pre():
+    day = day_pick("ed")
+    with st.spinner("EuroLeague fikstürü yükleniyor…"):
+        evs = _el_events(day)
+    if not evs:
+        st.info("Bu tarihte başlamamış EuroLeague maçı yok. EuroLeague maçları genelde Salı–Cuma 19:00–22:30 arası oynanır.")
+        return
+    gc = int(match_list("pre_sel_e", evs, el_card))
+    if st.button("Yenile (oran / veri)", width="stretch", key="el_ref"):
+        ss["el_n"] = ss.get("el_n", 0) + 1
+    with st.spinner("Analiz ediliyor (ilk seferde sezonun tüm maç istatistikleri indirilir, 30-60 sn)…"):
+        a = c_el_analysis(gc, odds_key, ss.get("el_n", 0))
+    if not a:
+        st.warning("Bu maç için yeterli sezon verisi yok (en az 20 oynanmış maç gerekir).")
+        return
+    g = a["g"]
+    H, A = g["home"], g["away"]
+    st.markdown(teams_html(H['name'], A['name'], hl=H['crest'], al=A['crest']), unsafe_allow_html=True)
+    st.caption(f"{g['date']:%d.%m %H:%M} · EuroLeague {g['round'] or ''}. hafta · Oran: "
+               + (", ".join(a["books"]) if a["books"] else "yok (adil oran gösteriliyor)"))
+    kpis([(f"1 · {H['short']} kazanır", pct(a["p_home"])), (f"2 · {A['short']} kazanır", pct(1 - a["p_home"])),
+          ("Beklenen skor", f"{a['exp'][0]:.0f}–{a['exp'][1]:.0f}"), ("Adil handikap", f"{H['short']} {-a['fair_sp']:+.1f}"),
+          ("Adil toplam", f"{a['fair_tot']:.1f}")])
+    st.markdown("#### Bahisler")
+    st.markdown("<div class='cp'><div class='t'><b>Maç sonucu ve çizgiler</b><i>sağdaki sayı = asgari oran</i></div>"
+                + el_rec_cards(a) + "</div>", unsafe_allow_html=True)
+    st.caption("Sitenizdeki oran sağdaki asgari orandan yüksekse değer vardır. Handikap ve toplamda sitenizin çizgisine en yakın "
+               "satıra bakın; çizgi farklıysa aşağıdaki 🧮 bölümünden kendi çizginizi kontrol edin."
+               + ("" if a["real"] else " The Odds API anahtarı girilirse gerçek oranlar ve değer de gösterilir."))
+    with st.expander("Neden? — faktörler"):
+        for f in a["factors"]:
+            st.markdown(f"- **{f['Faktör']}** ({f['Taraf']}): {html.escape(f['Etki'])}")
+    for s_, T in (("home", H), ("away", A)):
+        pl = a["players"].get(s_) or []
+        if not pl:
+            continue
+        with st.expander(f"👤 {T['name']} oyuncu tahminleri"):
+            st.dataframe(pd.DataFrame([{"Oyuncu": p["name"], "Poz": p["pos"], "Dk": f"{p['min']:.0f}",
+                                        **{elg.SNAME[k]: f"{p['st'][k]['mu']:.1f}" + (" ▲" if p['st'][k].get('opp', 1) > 1.03 else
+                                                                                      " ▼" if p['st'][k].get('opp', 1) < 0.97 else "")
+                                           for k in ("PTS", "REB", "AST", "3PM", "PRA")},
+                                        "Sezon sayı": f"{p['st']['PTS']['season']:.1f}"} for p in pl[:10]]),
+                         hide_index=True, width="stretch")
+            st.caption("Tahmin: sezon %55 + son 10 maç %30 + son 5 maç %15, oyun süresi, tempo ve rakip zaafıyla. "
+                       "▲/▼ rakibin bu pozisyona ortalamadan fazla/az yedirdiği istatistik.")
+    dv = a.get("defense") or {}
+    if any(dv.values()):
+        with st.expander("🛡️ Rakip zaafları (pozisyona göre savunma)"):
+            for s_, T in (("home", H), ("away", A)):
+                tab = dv.get(s_)
+                if not tab:
+                    continue
+                rows = "".join(f"<div class='leg'><div class='m'>{lbl}</div><div class='b'>"
+                               + " · ".join(f"{nba.SNAME[k]} {(tab[p][k] - 1) * 100:+.0f}%" for k in ("PTS", "REB", "AST")) + "</div></div>"
+                               for p, lbl in (("G", "Guardlara"), ("F", "Forvetlere"), ("C", "Pivotlara")))
+                st.markdown(f"<div class='cp'><div class='t'><b>🛡️ {html.escape(T['name'])} savunması</b><i>{tab['n']} maç</i></div>{rows}</div>",
+                            unsafe_allow_html=True)
+    allp = [(s_, p) for s_ in ("home", "away") for p in (a["players"].get(s_) or [])]
+    if allp:
+        with st.expander("🧮 Oyuncu çizgisi kontrol et (sitenizdeki çizgi)"):
+            with st.form(f"elpc{gc}", border=False):
+                i = st.selectbox("Oyuncu", range(len(allp)), format_func=lambda j: f"{allp[j][1]['name']} ({(H if allp[j][0] == 'home' else A)['short']})")
+                k = st.segmented_control("İstatistik", list(elg.SNAME), format_func=lambda x: elg.SNAME[x], default="PTS")
+                c = st.columns(3)
+                line = c[0].number_input("Çizgi", min_value=0.5, value=10.5, step=1.0)
+                oo = c[1].number_input("Üst oranı", min_value=0.0, value=0.0, step=0.05)
+                ou = c[2].number_input("Alt oranı", min_value=0.0, value=0.0, step=0.05)
+                ok = st.form_submit_button("Hesapla", type="primary", width="stretch")
+            if ok:
+                p = allp[i][1]
+                r = elg.prop_check(p, k or "PTS", line, oo or None, ou or None)
+                s = p["st"][k or "PTS"]
+                msg = (f"**{p['name']} {elg.SNAME[k or 'PTS']} {line:g}** — tahmin {s['mu']:.1f} (sezon {s['season']:.1f}). "
+                       f"Üst %{r['p_over'] * 100:.0f} (asgari {ledger.min_odds(r['p_over']):.2f}), "
+                       f"Alt %{r['p_under'] * 100:.0f} (asgari {ledger.min_odds(r['p_under']):.2f}).")
+                for nm, v in (("Üst", r["v_over"]), ("Alt", r["v_under"])):
+                    if v is not None:
+                        msg += f" {nm} değeri {v * 100:+.0f}%."
+                (st.success if any((v or -1) > 0.03 for v in (r["v_over"], r["v_under"])) else st.info)(msg)
+
+
+@guard
+def el_live():
+    @st.fragment(run_every=60)
+    def board():
+        now = datetime.now(TZ)
+        gs = elg.games()  # 10 dk önbellek
+        live = [g for g in gs if not g["played"] and g["date"] <= now <= g["date"] + timedelta(hours=2, minutes=30)]
+        if not live:
+            nxt = next((g for g in gs if g["date"] > now), None)
+            st.info("Şu an canlı EuroLeague maçı yok." + (f" Sıradaki: {nxt['home']['name']} – {nxt['away']['name']}, "
+                                                          f"{trdate(nxt['date'].date())} {nxt['date']:%H:%M}." if nxt else ""))
+            return
+        for g in live:
+            st.markdown(f"<div class='cp'><div class='t'><b>{html.escape(g['home']['name'])} {g['home']['score'] or 0} – "
+                        f"{g['away']['score'] or 0} {html.escape(g['away']['name'])}</b><i>{html.escape(g['status'] or 'canlı')}</i></div></div>",
+                        unsafe_allow_html=True)
+        st.caption("EuroLeague canlı skorları dakikada bir yenilenir (resmi kaynak ~10 dk gecikmeli olabilir). Canlı uyarılar şimdilik "
+                   "yalnız futbol ve NBA için.")
+    board()
+
+
+def el_day(day, unit):
+    """EuroLeague günü: her maç için favori, adil oran, asgari oran; gerçek oran varsa değer."""
+    evs = _el_events(day)
+    if not evs:
+        st.info("Bu tarihte başlamamış EuroLeague maçı yok. Maçlar genelde Salı–Cuma oynanır; Yarın/Öbür gün'e bakın.")
+        return
+    st.markdown(f"<div class='cp'><div class='t'><b>🇪🇺 {trdate(day)}</b><i>{len(evs)} EuroLeague maçı</i></div>"
+                "<div class='ds'>Sağdaki sayı asgari orandır: sitenizdeki oran bundan yüksekse değer vardır.</div></div>",
+                unsafe_allow_html=True)
+    with st.spinner("Maçlar analiz ediliyor…"):
+        res = [(e, c_el_analysis(int(e["id"]), odds_key)) for e in evs]
+    vals = []
+    for e, a in res:
+        if not a:
+            continue
+        g = a["g"]
+        fav = "1" if a["p_home"] >= 0.5 else "2"
+        tot = [r for r in a["recs"] if r["kod"][0] == "TOT" and abs(r["kod"][2] - a["fair_tot"]) < 1.01]
+        st.markdown(f"<div class='cp'><div class='t'><b>{g['date']:%H:%M} · {html.escape(g['home']['short'])} – "
+                    f"{html.escape(g['away']['short'])}</b><i>skor ~{a['exp'][0]:.0f}–{a['exp'][1]:.0f}</i></div>"
+                    + el_rec_cards(a, lambda r, f=fav: r["kod"] == ("ML", "home" if f == "1" else "away"))
+                    + f"<div class='pills'><span class='pill'>Adil handikap {html.escape(g['home']['short'])} {-a['fair_sp']:+.1f}</span>"
+                      f"<span class='pill'>Adil toplam {a['fair_tot']:.1f}</span></div></div>", unsafe_allow_html=True)
+        vals += [dict(r, Maç=f"{g['home']['short']} – {g['away']['short']}") for r in a["recs"] if r.get("Değer") and r["Değer"] >= 0.05]
+    if vals:
+        st.markdown("#### ⭐ Gerçek orana göre değerli seçimler")
+        for r in sorted(vals, key=lambda r: -r["Değer"])[:6]:
+            st.markdown(f"<div class='cp' style='padding-bottom:8px'><div class='leg'><div class='m'>{html.escape(r['Maç'])}</div>"
+                        f"<div class='b'>{html.escape(r['Bahis'])}</div><div class='d'>{pct(r['Olasılık'])} · değer {r['Değer'] * 100:+.0f}% · "
+                        f"{html.escape(r['Site'] or '')} · tutar {tl(kelly(r['Olasılık'], r['Oran']))}</div><div class='o'>{r['Oran']:.2f}</div></div></div>",
+                        unsafe_allow_html=True)
+    elif not odds_key:
+        st.caption("Gerçek oranlarla değer hesabı için yan menüye The Odds API anahtarı girin; anahtarsız adil ve asgari oranlar gösterilir.")
+
+
 # ================================================================ sekmeler
 if nav == NAV[0]:
     day_tab()
 elif nav == NAV[1]:
-    if sport.startswith("⚽"):
+    if EL:
+        el_pre()
+    elif sport.startswith("⚽"):
         soccer_pre()
     else:
         nba_pre()
 elif nav == NAV[2]:
-    if sport.startswith("⚽"):
+    if EL:
+        el_live()
+    elif sport.startswith("⚽"):
         soccer_live_tab()
     else:
         nba_live_tab()
