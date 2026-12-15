@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v26"
-REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v21", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v27"
+REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v27", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -50,6 +50,7 @@ import results  # noqa: E402
 import ledger  # noqa: E402
 import euroleague as elg  # noqa: E402
 import backtest  # noqa: E402
+import nbaml  # noqa: E402
 import extra  # noqa: E402
 from espn import SOCCER, TZ, DataError  # noqa: E402
 st.markdown("""<style>
@@ -978,7 +979,8 @@ def c_nba_analysis(ev, mw, key, nonce):
         defense = c_nba_defense(T["home"]["id"], T["away"]["id"])
     except Exception:
         defense = {}
-    props = nba.player_props(g, profiles, lines, defense)
+    ml = nbaml.predict if (ss.get("bt_on", True) and nbaml.saved()) else None
+    props = nba.player_props(g, profiles, lines, defense, ml)
     espn.record_odds(ev["id"], books)
     return {"g": g, "props": props, "profiles": profiles, "inj": inj, "real_lines": bool(lines), "steam": espn.steam(ev["id"], books),
             "news": news, "defense": defense,
@@ -1804,6 +1806,41 @@ VERDICT = {"güçlü": "🟢 Değer buluyor", "zayıf": "🟡 Sınırda", "değe
 
 
 XMODE = {"cur": "mevcut model", "xgb": "XGBoost", "ens": "XGBoost+model"}
+SN = {"PTS": "Sayı", "REB": "Ribaund", "AST": "Asist", "3PM": "Üçlük", "PRA": "Sayı+Rib+Ast"}
+
+
+def nba_test_box():
+    """🏀 NBA oyuncu tahmini testi: XGBoost ile mevcut formül yarışır."""
+    s = nbaml.saved()
+    c = st.columns([1, 1])
+    run = c[0].button("NBA testini çalıştır" if not s else "NBA testini yenile", width="stretch", key="nba_ml")
+    if s:
+        c[1].caption(f"Son test: {datetime.fromtimestamp(s['t'], TZ):%d.%m %H:%M} · {s['players']} oyuncu")
+    if run:
+        bar = st.progress(0.0, "Oyuncu kayıtları indiriliyor…")
+        s = nbaml.run(progress=lambda f, t: bar.progress(min(1.0, f), t))
+        bar.empty()
+        st.cache_data.clear()
+    if not s:
+        st.caption("Ligdeki tüm oyuncuların bu sezonki maçları indirilir (ilk seferde 1-3 dk). Her maç için yalnız o maçtan önceki "
+                   "veriyle tahmin yapılır; sezonun son %30'unda XGBoost ile mevcut formül yarışır.")
+        return
+    if s.get("error"):
+        st.warning(s["error"])
+        return
+    cards = []
+    for k, r in (s.get("stats") or {}).items():
+        if r.get("error"):
+            cards.append(f"<span class='pill'>{SN[k]}: {html.escape(r['error'])}</span>")
+            continue
+        gain = (1 - r[r["mode"]] / r["cur"]) * 100
+        cls = "g" if r["mode"] != "cur" else ""
+        cards.append(f"<span class='pill {cls}'>{SN[k]}: {XMODE[r['mode']]}"
+                     + (f" (hata −%{gain:.1f})" if r["mode"] != "cur" else f" (XGBoost {r['xgb']:.2f} / formül {r['cur']:.2f})") + "</span>")
+    st.markdown("<div class='cp'><div class='t'><b>🤖 İstatistik bazında sonuç</b><i>tahmin hatası (RMSE)</i></div><div class='pills'>"
+                + "".join(cards) + "</div></div>", unsafe_allow_html=True)
+    st.caption("Yeşil olanlarda oyuncu tahmininin temeli XGBoost'tan gelir (ev/deplasman, dinlenme ve süre eğilimi onun içinde); "
+               "tempo, eksik takım arkadaşı, fark açılma riski ve rakip zaafı yine üstüne eklenir. Maç sayfasında notlarda 🤖 görünür.")
 
 
 def xgb_pill(r):
@@ -1835,6 +1872,8 @@ def test_tab():
         sv = backtest.run_all(progress=lambda f, lg: bar.progress(f, f"{LG_NAME.get(lg, lg)} test ediliyor…"))
         bar.empty()
         st.cache_data.clear()
+    with st.expander("🏀 NBA oyuncu tahmini testi (XGBoost)", expanded=False):
+        nba_test_box()
     if not sv:
         st.info("Henüz test yapılmadı. 'Testi çalıştır'a basın (7 lig, ~4 sezon; 1-3 dakika sürebilir).")
         return
