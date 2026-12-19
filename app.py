@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v27"
+APP_VERSION = "v28"
 REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v27", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
@@ -161,9 +161,28 @@ with st.sidebar:
     st.header("Ayarlar")
     odds_key = secret("ODDS_API_KEY") or ss.get("mk", "")
     if not secret("ODDS_API_KEY"):
+        if "mk_saved" not in ss:  # bir kez yazılan anahtar gizli gist'ten okunur (her seferinde yazmaya gerek yok)
+            try:
+                ss.mk_saved = (ledger.Ledger(secret("GITHUB_TOKEN")).load_file("ayarlar.json", {}) or {}).get("odds_key", "")
+            except Exception:
+                ss.mk_saved = ""
+            ss.mk = ss.mk_saved
         ss.mk = st.text_input("The Odds API anahtarı (isteğe bağlı)", value=ss.get("mk", ""), type="password",
-                              help="Boşsa yalnız ESPN oranları (DraftKings, bet365) kullanılır. Anahtar: daha çok site + NBA oyuncu çizgileri.")
+                              help="Bir kez yazmanız yeter: anahtar bahis defterinizin durduğu gizli GitHub gist'ine kaydedilir. "
+                                   "Boşsa yalnız ESPN oranları kullanılır.").strip()
         odds_key = ss.mk
+        if ss.mk != ss.get("mk_saved", ""):
+            try:
+                okk = ledger.Ledger(secret("GITHUB_TOKEN")).save_file("ayarlar.json", {"odds_key": ss.mk})
+            except Exception:
+                okk = False
+            if okk:
+                ss.mk_saved = ss.mk
+                st.caption("✅ Anahtar kaydedildi; bir daha yazmanıza gerek yok." if ss.mk else "Anahtar silindi.")
+            else:
+                st.caption("⚠️ Kaydedilemedi (Secrets'ta GITHUB_TOKEN yok). Kalıcı olması için anahtarı Secrets'a ODDS_API_KEY olarak ekleyin.")
+        elif ss.mk:
+            st.caption("🔒 Kayıtlı anahtar kullanılıyor.")
     q = espn.odds_quota()
     if odds_key and q:
         st.caption(f"Odds API kalan kredi: {q.get('remaining')} ({q.get('at')})")
