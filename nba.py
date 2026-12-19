@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v27"
+__version__ = "v31"
 
 import math
 import statistics as stx
@@ -506,8 +506,10 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                 if real and o_over and o_under:  # piyasa çizgisi gerçekse model ile piyasanın marjsız olasılığı harmanlanır
                     mo = (1 / o_over) / (1 / o_over + 1 / o_under)
                     p_over = 0.5 * p_over + 0.5 * mo
-                over = p_over >= 0.5
-                prob = p_over if over else 1 - p_over
+                over = True  # oyuncu bahislerinde yalnız ÜST seçeneği (kullanıcı tercihi)
+                if p_over < 0.5:
+                    continue
+                prob = p_over
                 odd = (o_over if over else o_under) or 1.87
                 edge = prob * odd - 1
                 last10 = pl["rows"][:10]
