@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v28"
+APP_VERSION = "v29"
 REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v27", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
@@ -117,6 +117,18 @@ background:linear-gradient(90deg,rgba(46,226,122,.25),rgba(15,42,92,.9))!importa
 [class*="st-key-ml_"] button>div,[class*="st-key-ml_"] button [data-testid="stMarkdownContainer"]{justify-content:flex-start!important;width:100%}
 [class*="st-key-ml_"] button img{max-height:1.25em;vertical-align:middle;margin-right:2px}
 [class*="st-key-ml_"] [data-testid="stVerticalBlock"]{gap:.35rem}
+/* alt menü çubuğu */
+.st-key-nav{position:fixed!important;left:0!important;right:0!important;bottom:0;width:100vw!important;max-width:100vw!important;z-index:1000;
+padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:rgba(8,26,58,.97);backdrop-filter:blur(10px);
+border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(0,0,0,.35)}
+.st-key-nav [data-testid="stButtonGroup"],.st-key-nav [data-testid="stButtonGroup"]>div{width:100%!important;max-width:none!important}
+.st-key-nav [data-testid="stButtonGroup"]>div{display:flex!important;flex-wrap:nowrap!important;gap:4px}
+.st-key-nav button{flex:1 1 0!important;min-width:0!important;padding:6px 2px!important;min-height:54px;border-radius:12px!important;margin:0!important}
+.st-key-nav button>div,.st-key-nav button>div>span{width:100%;display:flex!important;flex-direction:column!important;align-items:center!important;gap:2px}
+.st-key-nav button span{font-size:.7rem!important;white-space:nowrap;line-height:1.1}
+.st-key-nav button>div>span>span:first-child{font-size:1.15rem!important}
+[data-testid="stMainBlockContainer"],.block-container{padding-bottom:110px!important}
+.hero{padding:10px 14px!important}.hero b{font-size:1.15rem!important}
 details.more summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--yel)!important;border-top:1px dashed var(--line);list-style:none}
 details.more summary::before{content:"▸ "}details.more[open] summary::before{content:"▾ "}
 .pills{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 6px;border-top:1px solid var(--line)}
@@ -197,14 +209,17 @@ with st.sidebar:
     ss.sound = st.toggle("🔔 Canlı uyarıda ses", value=ss.get("sound", True),
                          help="iPhone'da sessiz mod kapalı olmalı. Safari otomatik sesi engelleyebilir; yanıp sönen uyarı yine görünür.")
 
-st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>Futbol · {len(SOCCER)} lig &nbsp;·&nbsp; NBA · {datetime.now(TZ):%d.%m.%Y %H:%M}</small></div>"
+_GN = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+st.markdown(f"<div class='hero'><div><b>Bahis Analiz</b><small>{datetime.now(TZ):%d.%m.%Y} {_GN[datetime.now(TZ).weekday()]} · {datetime.now(TZ):%H:%M}</small></div>"
             "<div class='dot' title='Veri canlı'></div></div>", unsafe_allow_html=True)
 sport = st.segmented_control("Spor", ["⚽ Futbol", "🏀 NBA", "🇪🇺 EuroLeague"], default="⚽ Futbol",
                              label_visibility="collapsed") or "⚽ Futbol"
 EL = sport.startswith("🇪🇺")
-NAV = ["⭐ Öneri", "📋 Maç önü", "🔴 Canlı", "📒 Defter", "🔬 Test", "ℹ️"]
-# Yalnız seçili bölüm çalışır (sekmelerde her dokunuşta hepsi baştan hesaplanıyordu → yavaşlık)
-nav = st.segmented_control("Bölüm", NAV, default=NAV[0], key="nav", label_visibility="collapsed") or NAV[0]
+NAV = ["⭐ Öneri", "📋 Maçlar", "🔴 Canlı", "📒 Defter", "⚙️ Diğer"]
+# Yalnız seçili bölüm çalışır. Menü telefonda ekranın altında sabit durur (başparmakla ulaşılır).
+if ss.get("nav") not in NAV:
+    ss.nav = NAV[0]
+nav = st.segmented_control("Bölüm", NAV, key="nav", label_visibility="collapsed") or NAV[0]
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -783,75 +798,77 @@ def show_soccer(a):
             st.write("Belirgin hareket yok ya da açılış oranı yayınlanmamış.")
         lm, lk = a["lam_model"], a["lam_market"]
         st.caption(f"Model: {lm[0]:.2f}–{lm[1]:.2f} · Oranlar: " + (f"{lk[0]:.2f}–{lk[1]:.2f}" if lk else "yok"))
-    st.markdown("#### xG · sakat/cezalı · hakem")
-    xg = a.get("xg")
-    if xg and xg[0] and xg[1]:
-        xh, xa = xg
-        kpis([(f"🏠 xG/maç (iç saha)", f"{(xh['xg_home'] or xh['xg']):.2f}"), (f"🏠 xG yediği", f"{(xh['xga_home'] or xh['xga']):.2f}"),
-              (f"🏠 son 6 maç xG", f"{xh['l_xg']:.2f}"), (f"✈️ xG/maç (dış saha)", f"{(xa['xg_away'] or xa['xg']):.2f}"),
-              (f"✈️ xG yediği", f"{(xa['xga_away'] or xa['xga']):.2f}"), (f"✈️ son 6 maç xG", f"{xa['l_xg']:.2f}")])
-    else:
-        st.caption("xG verisi bu lig için yok (Understat yalnız ilk 5 ligi kapsar) ya da alınamadı.")
-    ab = a.get("absn")
-    if ab:
-        cols = st.columns(2)
-        for i, (side, team) in enumerate((("home", H), ("away", A))):
-            with cols[i]:
-                st.markdown(f"**{'🏠' if side == 'home' else '✈️'} {html.escape(team['name'])}**")
-                miss = [x for x in ab[i] if not x.get("uyari")]
-                risk = [x for x in ab[i] if x.get("uyari")]
-                if miss:
-                    st.dataframe(pd.DataFrame([{k: x[k] for k in ("Oyuncu", "Durum", "Neden", "Dönüş", "Mevki", "G+A")} for x in miss]),
-                                 hide_index=True, width="stretch")
-                else:
-                    st.write("Bildirilen eksik yok.")
-                if risk:
-                    st.caption("🟨 Kart sınırında (bu maçta oynayabilir, bir sarı kartta sonraki maç cezalı): "
-                               + ", ".join(html.escape(x["Oyuncu"]) for x in risk))
-    else:
-        st.caption("Sakat/cezalı bilgisi alınamadı.")
-    rf = a.get("ref")
-    if rf and rf.get("n"):
-        st.markdown(f"<span class='chip'>🟨 Hakem {html.escape(rf['name'])}: {rf['n']} maç · ort. {rf['cards']:.1f} kart · {rf['fouls']:.0f} faul "
-                    f"(lig ort. {rf['lg_cards']:.1f} kart) · kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>", unsafe_allow_html=True)
-    elif rf:
-        st.caption(f"Hakem {rf['name']}: bu sezon ligde kayıtlı maçı yok.")
-    else:
-        st.caption("Hakem henüz açıklanmadı (genelde maçtan 1-2 gün önce).")
-    stt = extra.status()
-    if stt:
-        st.caption("Kaynak durumu: " + " · ".join(f"{k}: {v}" for k, v in stt.items()))
-    st.markdown("#### Takım istatistik beklentisi")
-    ex = a.get("tstat_exp")
-    if ex:
-        names = [("Şut", "total"), ("İsabetli şut", "on"), ("Kaleci kurtarışı", "saves"), ("Korner", "corners"), ("Kart", "cards")]
-        st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {H['name']}": f"{ex['home'][k]:.1f}", f"✈️ {A['name']}": f"{ex['away'][k]:.1f}",
-                                    "Toplam": f"{ex['home'][k] + ex['away'][k]:.1f}"} for n, k in names]), hide_index=True, width="stretch")
-        sel = sorted([s for s in a["tstat_sel"] if 0.66 <= s["p"] <= 0.9], key=lambda s: -s["p"])
-        seen, rows = set(), []
-        for s in sel:
-            key = s["kod"][:3] if s["kod"][0] == "TS" else s["kod"][:2]
-            if key in seen:
-                continue
-            seen.add(key)
-            rows.append({"Bahis": s["Bahis"], "Olasılık": pct(s["p"]), "Adil oran": f"{1 / s['p']:.2f}", "Tahmini oran": f"≈{0.9 / s['p']:.2f}"})
-        if rows:
-            st.dataframe(green(pd.DataFrame(rows[:10])), hide_index=True, width="stretch")
-        st.caption(f"Ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın şut/korner/kart verisinden (son maçlar daha ağır). Bu pazarların oranı veri "
-                   "kaynağında yok: sitedeki oran \"Adil oran\"dan yüksekse değerli.")
-    else:
-        st.write("Bu takımların geçmiş maç istatistikleri alınamadı.")
-    st.markdown("#### Neden? — hesaba katılan faktörler")
-    st.dataframe(pd.DataFrame([{"": "▲" if f["yon"] > 0 else "▼" if f["yon"] < 0 else "•",
-                                **{k: v for k, v in f.items() if k != "yon"}} for f in a["factors"]]), hide_index=True, width="stretch")
-    if a["confirmed"]:
-        st.markdown("#### İlk 11'ler")
-        lc = st.columns(2)
-        for i, side in enumerate(("home", "away")):
-            l = a["lineups"].get(side) or {}
-            lc[i].write(f"**{(H if side == 'home' else A)['name']}** ({l.get('formation') or '?'})")
-            lc[i].write(", ".join(n for n in l.get("names") or [] if n))
-    st.caption("Not: ESPN futbolda sakatlık listesi yayınlamıyor; eksikler ilk 11 açıklanınca rotasyon olarak yansır.")
+    st.markdown("#### Ayrıntılar")
+    d1, d2, d3 = st.tabs(["🩹 Eksikler · hakem", "📊 İstatistik", "🧠 Neden?"])
+    with d1:
+        xg = a.get("xg")
+        if xg and xg[0] and xg[1]:
+            xh, xa = xg
+            kpis([(f"🏠 xG/maç (iç saha)", f"{(xh['xg_home'] or xh['xg']):.2f}"), (f"🏠 xG yediği", f"{(xh['xga_home'] or xh['xga']):.2f}"),
+                  (f"🏠 son 6 maç xG", f"{xh['l_xg']:.2f}"), (f"✈️ xG/maç (dış saha)", f"{(xa['xg_away'] or xa['xg']):.2f}"),
+                  (f"✈️ xG yediği", f"{(xa['xga_away'] or xa['xga']):.2f}"), (f"✈️ son 6 maç xG", f"{xa['l_xg']:.2f}")])
+        else:
+            st.caption("xG verisi bu lig için yok (Understat yalnız ilk 5 ligi kapsar) ya da alınamadı.")
+        ab = a.get("absn")
+        if ab:
+            cols = st.columns(2)
+            for i, (side, team) in enumerate((("home", H), ("away", A))):
+                with cols[i]:
+                    st.markdown(f"**{'🏠' if side == 'home' else '✈️'} {html.escape(team['name'])}**")
+                    miss = [x for x in ab[i] if not x.get("uyari")]
+                    risk = [x for x in ab[i] if x.get("uyari")]
+                    if miss:
+                        st.dataframe(pd.DataFrame([{k: x[k] for k in ("Oyuncu", "Durum", "Neden", "Dönüş", "Mevki", "G+A")} for x in miss]),
+                                     hide_index=True, width="stretch")
+                    else:
+                        st.write("Bildirilen eksik yok.")
+                    if risk:
+                        st.caption("🟨 Kart sınırında (bu maçta oynayabilir, bir sarı kartta sonraki maç cezalı): "
+                                   + ", ".join(html.escape(x["Oyuncu"]) for x in risk))
+        else:
+            st.caption("Sakat/cezalı bilgisi alınamadı.")
+        rf = a.get("ref")
+        if rf and rf.get("n"):
+            st.markdown(f"<span class='chip'>🟨 Hakem {html.escape(rf['name'])}: {rf['n']} maç · ort. {rf['cards']:.1f} kart · {rf['fouls']:.0f} faul "
+                        f"(lig ort. {rf['lg_cards']:.1f} kart) · kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>", unsafe_allow_html=True)
+        elif rf:
+            st.caption(f"Hakem {rf['name']}: bu sezon ligde kayıtlı maçı yok.")
+        else:
+            st.caption("Hakem henüz açıklanmadı (genelde maçtan 1-2 gün önce).")
+        stt = extra.status()
+        if stt:
+            st.caption("Kaynak durumu: " + " · ".join(f"{k}: {v}" for k, v in stt.items()))
+    with d2:
+        ex = a.get("tstat_exp")
+        if ex:
+            names = [("Şut", "total"), ("İsabetli şut", "on"), ("Kaleci kurtarışı", "saves"), ("Korner", "corners"), ("Kart", "cards")]
+            st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {H['name']}": f"{ex['home'][k]:.1f}", f"✈️ {A['name']}": f"{ex['away'][k]:.1f}",
+                                        "Toplam": f"{ex['home'][k] + ex['away'][k]:.1f}"} for n, k in names]), hide_index=True, width="stretch")
+            sel = sorted([s for s in a["tstat_sel"] if 0.66 <= s["p"] <= 0.9], key=lambda s: -s["p"])
+            seen, rows = set(), []
+            for s in sel:
+                key = s["kod"][:3] if s["kod"][0] == "TS" else s["kod"][:2]
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append({"Bahis": s["Bahis"], "Olasılık": pct(s["p"]), "Adil oran": f"{1 / s['p']:.2f}", "Tahmini oran": f"≈{0.9 / s['p']:.2f}"})
+            if rows:
+                st.dataframe(green(pd.DataFrame(rows[:10])), hide_index=True, width="stretch")
+            st.caption(f"Ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın şut/korner/kart verisinden (son maçlar daha ağır). Bu pazarların oranı veri "
+                       "kaynağında yok: sitedeki oran \"Adil oran\"dan yüksekse değerli.")
+        else:
+            st.write("Bu takımların geçmiş maç istatistikleri alınamadı.")
+    with d3:
+        st.dataframe(pd.DataFrame([{"": "▲" if f["yon"] > 0 else "▼" if f["yon"] < 0 else "•",
+                                    **{k: v for k, v in f.items() if k != "yon"}} for f in a["factors"]]), hide_index=True, width="stretch")
+        if a["confirmed"]:
+            st.markdown("#### İlk 11'ler")
+            lc = st.columns(2)
+            for i, side in enumerate(("home", "away")):
+                l = a["lineups"].get(side) or {}
+                lc[i].write(f"**{(H if side == 'home' else A)['name']}** ({l.get('formation') or '?'})")
+                lc[i].write(", ".join(n for n in l.get("names") or [] if n))
+        st.caption("Not: ESPN futbolda sakatlık listesi yayınlamıyor; eksikler ilk 11 açıklanınca rotasyon olarak yansır.")
 
 
 @guard
@@ -2265,7 +2282,8 @@ elif nav == NAV[2]:
         nba_live_tab()
 elif nav == NAV[3]:
     book_tab()
-elif nav == NAV[4]:
+elif (st.segmented_control("Diğer", ["🔬 Model testi", "ℹ️ Nasıl çalışır"], default="🔬 Model testi", key="more",
+                            label_visibility="collapsed") or "🔬 Model testi").startswith("🔬"):
     test_tab()
 else:
     st.markdown("""
