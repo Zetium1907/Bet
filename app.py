@@ -17,7 +17,7 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v29"
+APP_VERSION = "v30"
 REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v27", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
@@ -129,6 +129,11 @@ border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(0,0,0,.35)}
 .st-key-nav button>div>span>span:first-child{font-size:1.15rem!important}
 [data-testid="stMainBlockContainer"],.block-container{padding-bottom:110px!important}
 .hero{padding:10px 14px!important}.hero b{font-size:1.15rem!important}
+.cmp{display:grid;grid-template-columns:52px 1fr 52px;align-items:center;margin-top:10px}
+.cmp b{font-size:1.05rem;font-weight:800;font-variant-numeric:tabular-nums}.cmp b:last-child{text-align:right}
+.cmp span{text-align:center;font-weight:700;font-size:.9rem}.cmp small{display:block;font-weight:500;opacity:.7;font-size:.72rem}
+.cbar{display:flex;gap:3px;height:8px;margin-top:4px}.cbar div{height:100%;border-radius:999px}
+.cbar .ch{background:linear-gradient(90deg,#2ee27a,#22c55e)}.cbar .ca{background:linear-gradient(90deg,#60a5fa,#3b82f6)}
 details.more summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--yel)!important;border-top:1px dashed var(--line);list-style:none}
 details.more summary::before{content:"▸ "}details.more[open] summary::before{content:"▾ "}
 .pills{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 6px;border-top:1px solid var(--line)}
@@ -841,21 +846,32 @@ def show_soccer(a):
     with d2:
         ex = a.get("tstat_exp")
         if ex:
-            names = [("Şut", "total"), ("İsabetli şut", "on"), ("Kaleci kurtarışı", "saves"), ("Korner", "corners"), ("Kart", "cards")]
-            st.dataframe(pd.DataFrame([{"İstatistik": n, f"🏠 {H['name']}": f"{ex['home'][k]:.1f}", f"✈️ {A['name']}": f"{ex['away'][k]:.1f}",
-                                        "Toplam": f"{ex['home'][k] + ex['away'][k]:.1f}"} for n, k in names]), hide_index=True, width="stretch")
-            sel = sorted([s for s in a["tstat_sel"] if 0.66 <= s["p"] <= 0.9], key=lambda s: -s["p"])
-            seen, rows = set(), []
+            names = [("🎯 Şut", "total"), ("🥅 İsabetli şut", "on"), ("🧤 Kaleci kurtarışı", "saves"), ("🚩 Korner", "corners"), ("🟨 Kart", "cards")]
+            rows_ = []
+            for n_, k in names:
+                h, w = ex["home"][k], ex["away"][k]
+                sh = h / (h + w) * 100 if h + w > 0 else 50
+                rows_.append(f"<div class='cmp'><b>{h:.1f}</b><span>{n_}<small>toplam {h + w:.1f}</small></span><b>{w:.1f}</b></div>"
+                             f"<div class='cbar'><div class='ch' style='width:{sh:.0f}%'></div><div class='ca' style='width:{100 - sh:.0f}%'></div></div>")
+            st.markdown(f"<div class='cp'><div class='t'><b>🏠 {html.escape(H['name'])}</b><i>{html.escape(A['name'])} ✈️</i></div>"
+                        + "".join(rows_) + "<div class='ds' style='margin-top:8px'>Maç başına beklenen değerler · "
+                        f"ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın verisinden (son maçlar daha ağır)</div></div>", unsafe_allow_html=True)
+            sel = sorted([s for s in a["tstat_sel"] if 0.62 <= s["p"] <= 0.9], key=lambda s: -s["p"])
+            seen, legs = set(), []
             for s in sel:
                 key = s["kod"][:3] if s["kod"][0] == "TS" else s["kod"][:2]
                 if key in seen:
                     continue
                 seen.add(key)
-                rows.append({"Bahis": s["Bahis"], "Olasılık": pct(s["p"]), "Adil oran": f"{1 / s['p']:.2f}", "Tahmini oran": f"≈{0.9 / s['p']:.2f}"})
-            if rows:
-                st.dataframe(green(pd.DataFrame(rows[:10])), hide_index=True, width="stretch")
-            st.caption(f"Ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın şut/korner/kart verisinden (son maçlar daha ağır). Bu pazarların oranı veri "
-                       "kaynağında yok: sitedeki oran \"Adil oran\"dan yüksekse değerli.")
+                mo = ledger.min_odds(s["p"])
+                legs.append(f"<div class='leg'><div class='m'>{pct(s['p'])} · adil oran {1 / s['p']:.2f}</div>"
+                            f"<div class='b'>{html.escape(s['Bahis'])}</div><div class='o'>{mo:.2f}</div></div>")
+                if len(legs) >= 8:
+                    break
+            if legs:
+                st.markdown("<div class='cp'><div class='t'><b>📊 İstatistik bahisleri</b><i>sağdaki = asgari oran</i></div>"
+                            + "".join(legs) + "</div>", unsafe_allow_html=True)
+                st.caption("Bu pazarların oranı veri kaynağında yok: sitenizdeki oran sağdaki asgari orandan yüksekse değerlidir.")
         else:
             st.write("Bu takımların geçmiş maç istatistikleri alınamadı.")
     with d3:
@@ -1430,10 +1446,22 @@ def sim_panel(a):
                    + (" Belirsizlik payı bu lig için geçmiş maç testinden seçildi." if a.get("bt") else ""))
 
 
+def _kt(c):
+    """Başlama saatine göre sıralama anahtarı (gece yarısından sonraki NBA maçları doğru sırada)."""
+    try:
+        return espn.local_dt(c["ko"]).timestamp()
+    except Exception:
+        return 0.0 if not c.get("Saat") else int(c["Saat"].replace(":", "") or 0)
+
+
+def by_time(sel):
+    return sorted(sel, key=lambda c: (_kt(c), c.get("Maç") or ""))
+
+
 def leg_cards(sel, result=False, fold=4):
-    """Kupon ayakları telefona sığan kartlar halinde (tablo yerine)."""
+    """Kupon ayakları telefona sığan kartlar halinde (tablo yerine), başlama saatine göre sıralı."""
     out = []
-    for c in sel:
+    for c in by_time(sel):
         res_ = f"{c['Sonuç']} " if result and c.get("Sonuç") else ""
         star = " ⭐" if (c.get("Yıldız") or 0) >= 4 else ""
         info = [pct(c["p"]), f"adil {1 / c['p']:.2f}" if c.get("p") else "", c.get("Site") or "", "ilk 11 ✓" if c.get("k11") else ""]
@@ -1549,7 +1577,12 @@ def nba_news_box():
 
 
 def singles_table(sel, R, key):
+    sel = by_time(sel)
+    last = None
     for x in sel:
+        if x.get("Saat") != last:  # saat şeridi
+            last = x.get("Saat")
+            st.markdown(f"<div class='slot'>🕒 {html.escape(last or '')}</div>", unsafe_allow_html=True)
         res_ = f"{results.ICON[results.settle(x, R.get(x['mid']))]} " if R is not None else ""
         st.markdown(f"<div class='cp' style='padding-bottom:8px'>"
                     + leg_cards([{**x, "Bahis": res_ + x["Bahis"]}])
@@ -1580,7 +1613,7 @@ def show_israr(b, R):
         st.markdown("<div class='card'>Bugün tüm süzgeçleri geçen bahis yok. Israrla önerebileceğim bir şey yoksa "
                     "<b>oynamamak en doğru karardır</b>; aşağıdaki seçimler daha zayıf güvenle verilir.</div>", unsafe_allow_html=True)
         return
-    for x in sel:
+    for x in by_time(sel):
         res = f" · {results.ICON[results.settle(x, R.get(x['mid']))]}" if R is not None else ""
         why = [f"değer %{x['Değer'] * 100:+.0f}", f"olasılık %{x['p'] * 100:.0f}", f"analiz güveni %{(x.get('Güven') or 0) * 100:.0f}"]
         if x["Spor"] == "⚽":
