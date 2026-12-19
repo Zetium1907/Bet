@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v30"
-REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v27", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v31"
+REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v31", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -1136,8 +1136,8 @@ def show_nba(d):
         pl = next((p for side in d["profiles"].values() for p in side if p["id"] == row["pid"]), None)
         last = [r[row["İstatistik"]] for r in (pl or {}).get("rows", [])[:10]]
         hit = sum(1 for v in last if v > ln)
-        kpis([("Tahmin", f"{row['Tahmin']:.1f}"), (f"Üst {ln:g}", pct(po)), (f"Alt {ln:g}", pct(1 - po)),
-              ("Son 10'da üst", f"{hit}/{len(last)}"), ("Başa baş oran", f"{1 / max(po, 1 - po):.2f}")])
+        kpis([("Tahmin", f"{row['Tahmin']:.1f}"), (f"Üst {ln:g}", pct(po)), ("Asgari oran (üst)", f"{ledger.min_odds(po):.2f}"),
+              ("Son 10'da üst", f"{hit}/{len(last)}")])
         if last:
             st.caption("Son 10 maç: " + ", ".join(f"{v:.0f}" for v in last))
 
@@ -2222,22 +2222,21 @@ def el_pre():
             with st.form(f"elpc{gc}", border=False):
                 i = st.selectbox("Oyuncu", range(len(allp)), format_func=lambda j: f"{allp[j][1]['name']} ({(H if allp[j][0] == 'home' else A)['short']})")
                 k = st.segmented_control("İstatistik", list(elg.SNAME), format_func=lambda x: elg.SNAME[x], default="PTS")
-                c = st.columns(3)
+                c = st.columns(2)
                 line = c[0].number_input("Çizgi", min_value=0.5, value=10.5, step=1.0)
                 oo = c[1].number_input("Üst oranı", min_value=0.0, value=0.0, step=0.05)
-                ou = c[2].number_input("Alt oranı", min_value=0.0, value=0.0, step=0.05)
+                ou = 0.0
                 ok = st.form_submit_button("Hesapla", type="primary", width="stretch")
             if ok:
                 p = allp[i][1]
                 r = elg.prop_check(p, k or "PTS", line, oo or None, ou or None)
                 s = p["st"][k or "PTS"]
                 msg = (f"**{p['name']} {elg.SNAME[k or 'PTS']} {line:g}** — tahmin {s['mu']:.1f} (sezon {s['season']:.1f}). "
-                       f"Üst %{r['p_over'] * 100:.0f} (asgari {ledger.min_odds(r['p_over']):.2f}), "
-                       f"Alt %{r['p_under'] * 100:.0f} (asgari {ledger.min_odds(r['p_under']):.2f}).")
-                for nm, v in (("Üst", r["v_over"]), ("Alt", r["v_under"])):
+                       f"Üst %{r['p_over'] * 100:.0f} (asgari {ledger.min_odds(r['p_over']):.2f}).")
+                for nm, v in (("Üst", r["v_over"]),):
                     if v is not None:
                         msg += f" {nm} değeri {v * 100:+.0f}%."
-                (st.success if any((v or -1) > 0.03 for v in (r["v_over"], r["v_under"])) else st.info)(msg)
+                (st.success if (r["v_over"] or -1) > 0.03 else st.info)(msg)
 
 
 @guard
