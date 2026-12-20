@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v20"
+__version__ = "v32"
 
 import math
 import re
@@ -81,6 +81,16 @@ def candidates(match, recs, extra, conf, sport="⚽", tstat=None, allow_asian=Fa
     for t in tstat or []:
         out.append({**_base(match, sport), "Bahis": t["Bahis"], "kod": t["kod"], "p": t["p"], "Oran": round(max(1.02, MARGIN / t["p"]), 2),
                     "Gerçek": False, "Site": "tahmini", "Değer": None, "Yıldız": None, "Güven": conf, "Tür": "ist", "kat": t["kat"]})
+    return out
+
+
+def fprop_candidates(match, sels, conf=0.6):
+    """⚽ oyuncu bahisleri (şut / isabetli şut / gol): oran kaynakta yok → asgari oranla karşılaştırılır."""
+    out = []
+    for t in sels or []:
+        out.append({**_base(match, "⚽"), "Bahis": t["Bahis"], "kod": t["kod"], "p": t["p"], "Oran": round(max(1.02, MARGIN / t["p"]), 2),
+                    "Gerçek": False, "Site": "tahmini", "Değer": None, "Yıldız": t.get("Yıldız"), "Güven": conf, "Tür": "fprop",
+                    "kat": "oyuncu", "k11": t.get("ilk11")})
     return out
 
 
