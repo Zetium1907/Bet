@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v26"
+__version__ = "v32"
 
 import math
 import re
@@ -1303,6 +1303,151 @@ def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
         return ln >= floor and 0.05 < s["p"] < 0.95
     return exp, [s for s in sel if ok(s)]
 
+
+
+# ============================================================ futbol oyuncu bahisleri (şut · isabetli şut · gol)
+# 90 dk başına mevki ön bilgisi (az veride oyuncuyu buna çeker): şut, isabetli şut, gol
+POS_PRIOR = {"fwd": (2.3, 0.90, 0.36), "mid": (1.15, 0.40, 0.11), "def": (0.55, 0.17, 0.04)}
+PRIOR_K = 4.0          # ön bilgi ağırlığı (90 dk'lık maç eşdeğeri)
+FP_PHI = {"shots": 1.30, "sot": 1.12}
+FP_NAME = {"shots": "şut", "sot": "isabetli şut", "goal": "gol atar"}
+FP_LINES = {"shots": (0.5, 1.5, 2.5, 3.5, 4.5), "sot": (0.5, 1.5, 2.5)}
+
+
+def _mix_over(mean_full, mins_mix, line, phi):
+    """Dakika karışımı üzerinden P(X > line): mins_mix = [(olasılık, dakika), ...]"""
+    return sum(w * nb_over(mean_full * m / 90.0, line, phi) for w, m in mins_mix if w > 0)
+
+
+def player_shot_props(lu_side, past, tid, roster, team_lam, kS=1.0, kG=1.0, absent=(), team_name=""):
+    """Bir takımın oyuncuları için şut / isabetli şut / gol 'üst' olasılıkları.
+    Veri: son maç kutuları (ilk 11/oyuna giriş/çıkış ile dakika tahmini) + ESPN sezon toplamları; mevki ön bilgisine çekilir.
+    kS: bu maçta takımın beklenen şutu / takımın ortalama şutu; kG: beklenen gol / ortalama gol (rakip ve senaryo etkisi).
+    → [{'pid','Oyuncu','Takım','Mevki','Dk','Şut','İsabetli','Gol','rows':[{'stat','line','p','Bahis'}], 'n','ilk11'}]"""
+    roster = roster or {}
+    by_id = {v.get("id"): (k, v) for k, v in roster.items()}
+    rec = {}
+    games = 0
+    for S in past or []:
+        found = False
+        for r in (S or {}).get("rosters") or []:
+            if str((r.get("team") or {}).get("id")) != str(tid):
+                continue
+            found = True
+            for p in r.get("roster") or []:
+                a = p.get("athlete") or {}
+                pid = str(a.get("id"))
+                stt = {x.get("name"): x.get("value") or 0 for x in p.get("stats") or []}
+                if p.get("starter"):
+                    mins = 68 if p.get("subbedOut") else 90
+                elif p.get("subbedIn"):
+                    mins = 22
+                else:
+                    mins = 0
+                d = rec.setdefault(pid, {"name": a.get("displayName"), "pos": (p.get("position") or {}).get("abbreviation"),
+                                         "mins": 0, "sh": 0.0, "so": 0.0, "g": 0.0, "starts": 0, "full": 0, "apps": 0})
+                if mins:
+                    d["apps"] += 1
+                    d["mins"] += mins
+                    d["sh"] += stt.get("totalShots", 0)
+                    d["so"] += stt.get("shotsOnTarget", 0)
+                    d["g"] += stt.get("totalGoals", 0)
+                if p.get("starter"):
+                    d["starts"] += 1
+                    d["full"] += 0 if p.get("subbedOut") else 1
+        games += 1 if found else 0
+    if games < 2 and not roster:
+        return []
+    known = bool(lu_side and len(lu_side.get("ids") or []) >= 11)
+    absent = {str(x).lower() for x in absent or ()}
+    out = []
+    pids = set(rec)
+    if known:
+        pids = set(lu_side.get("ids") or [])
+    for pid in pids:
+        d = rec.get(pid) or {}
+        nm_r, rv = by_id.get(pid, (None, {}))
+        name = d.get("name") or nm_r
+        if not name or name.lower() in absent or (rv.get("inj") and not known):
+            continue
+        cat = _poscat(d.get("pos") or rv.get("pos"))
+        if cat == "gk":
+            continue
+        # sezon toplamları (dakika: ilk 11 ≈ 80, yedek ≈ 22)
+        apps, subs = float(rv.get("apps") or 0), float(rv.get("subs") or 0)
+        s_min = max(0.0, apps - subs) * 80 + subs * 22
+        s_sh, s_so, s_g = rv.get("shots"), rv.get("sot"), float(rv.get("goals") or 0)
+        M, SH, SO, G = d.get("mins", 0), d.get("sh", 0), d.get("so", 0), d.get("g", 0)
+        if s_sh is not None and s_min > 0:  # son maçlar sezona dahil; yakın dönemi bir kez daha sayarak ağırlık ver
+            M, SH, SO, G = M + s_min, SH + float(s_sh), SO + float(s_so or 0), G + s_g
+        if M < 270:
+            continue  # çok az süre: tahmin güvenilmez
+        pr = POS_PRIOR[cat]
+        n90 = M / 90.0
+        sh90 = (SH + pr[0] * PRIOR_K) / (n90 + PRIOR_K)
+        so90 = (SO + pr[1] * PRIOR_K) / (n90 + PRIOR_K)
+        so90 = min(so90, sh90 * 0.6)
+        g_obs = (G + pr[2] * PRIOR_K * 2) / (n90 + PRIOR_K * 2)
+        g90 = 0.5 * g_obs + 0.5 * so90 * 0.31
+        # bu maçtaki süre
+        st_n = d.get("starts", 0)
+        if known:
+            full_r = (d.get("full", 0) + 1) / (st_n + 2) if st_n else 0.6
+            mix = [(1.0, 90 * full_r + 70 * (1 - full_r))]
+        else:
+            if games and st_n < max(2, int(0.75 * games + 0.5)):
+                continue  # düzenli ilk 11 değil: ilk 11 açıklanmadan önerilmez
+            p_st = (st_n + 1.5) / (games + 2) if games else 0.7
+            full_r = (d.get("full", 0) + 1) / (st_n + 2)
+            mix = [(p_st, 90 * full_r + 70 * (1 - full_r)), (1 - p_st, 20)]
+        e_min = sum(w * m for w, m in mix)
+        mean = {"shots": sh90 * kS, "sot": so90 * kS, "goal": g90 * kG}
+        rows = []
+        for k in ("shots", "sot"):
+            for ln in FP_LINES[k]:
+                p = _mix_over(mean[k], mix, ln, FP_PHI[k])
+                rows.append({"stat": k, "line": ln, "p": p, "Bahis": f"{name} {FP_NAME[k]} {ln:g} Üst"})
+        pg = sum(w * (1 - math.exp(-mean["goal"] * m / 90.0)) for w, m in mix)
+        rows.append({"stat": "goal", "line": 0.5, "p": pg, "Bahis": f"{name} gol atar"})
+        out.append({"pid": pid, "Oyuncu": name, "Takım": team_name, "Mevki": {"fwd": "Forvet", "mid": "Orta saha", "def": "Defans"}[cat],
+                    "Dk": e_min, "Şut": mean["shots"] * e_min / 90, "İsabetli": mean["sot"] * e_min / 90, "Gol": pg,
+                    "rows": rows, "n": round(M / 90), "ilk11": known, "son": games})
+    out.sort(key=lambda x: -x["Şut"])
+    return out
+
+
+def fprop_picks(players, side, lo=0.52, hi=0.76):
+    """Önerilebilir 'üst' seçimleri: ne neredeyse kesin (düşük oran) ne de piyango. Oyuncu başına en iyi bir seçim."""
+    out = []
+    for pl in players or []:
+        best = None
+        for r in pl["rows"]:
+            if not (lo <= r["p"] <= hi):
+                continue
+            # aynı olasılık bandında daha yüksek çizgi = daha iyi oran beklentisi; gol pazarı ancak forvette
+            if r["stat"] == "goal" and (pl["Mevki"] != "Forvet" or r["p"] < 0.45):
+                continue
+            score = r["p"] * (1 + 0.15 * (r["stat"] == "sot")) * (1 + 0.04 * r["line"])
+            if not best or score > best[0]:
+                best = (score, r)
+        if best:
+            r = best[1]
+            stars = 1 + (pl["n"] >= 10) + bool(pl["ilk11"])
+            out.append({"Bahis": r["Bahis"], "p": r["p"], "kod": ("FP", pl["pid"], r["stat"], "Ü", r["line"]), "kat": "oyuncu",
+                        "Oyuncu": pl["Oyuncu"], "side": side, "Yıldız": stars, "ilk11": pl["ilk11"]})
+    return sorted(out, key=lambda x: (-x["Yıldız"], -x["p"]))
+
+
+def player_box(summary):
+    """Bitmiş maç: {pid: {'shots','sot','goal','played'}}"""
+    out = {}
+    for r in (summary or {}).get("rosters") or []:
+        for p in r.get("roster") or []:
+            stt = {x.get("name"): x.get("value") or 0 for x in p.get("stats") or []}
+            out[str((p.get("athlete") or {}).get("id"))] = {"shots": stt.get("totalShots", 0), "sot": stt.get("shotsOnTarget", 0),
+                                                           "goal": stt.get("totalGoals", 0),
+                                                           "played": bool(p.get("starter") or p.get("subbedIn"))}
+    return out
 
 
 # ============================================================ analist yorumu
