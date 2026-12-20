@@ -4,7 +4,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v16"
+__version__ = "v32"
 
 import json
 import math
@@ -549,6 +549,7 @@ def roster(lg, tid):
         inj = a.get("injuries") or []
         out[a.get("displayName")] = {"id": str(a.get("id")), "pos": (a.get("position") or {}).get("abbreviation"),
                                      "goals": st.get("totalGoals", 0), "ast": st.get("goalAssists", 0), "apps": st.get("appearances", 0),
+                                     "shots": st.get("totalShots"), "sot": st.get("shotsOnTarget"),
                                      "subs": st.get("subIns", 0), "yc": st.get("yellowCards", 0), "rc": st.get("redCards", 0),
                                      "inj": (inj[0].get("status") or inj[0].get("type") or "sakat") if inj else None}
     return out
