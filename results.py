@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v20"
+__version__ = "v32"
 
 import json
 import math
@@ -50,7 +50,11 @@ def soccer_result(S):
     except (KeyError, ValueError, TypeError):
         pass
     box, _ = soccer.box_stats(S)
-    return {"done": done, "gh": gh, "ga": ga, "h1": h1, "h2": h2, "box": box}
+    try:
+        pls = soccer.player_box(S)
+    except Exception:
+        pls = {}
+    return {"done": done, "gh": gh, "ga": ga, "h1": h1, "h2": h2, "box": box, "players": pls}
 
 
 def nba_result(S):
@@ -124,6 +128,15 @@ def settle(sel, res):
             if v is None:
                 return None
             r = _ou(v, ou, line)
+            return "iade" if r is None else r
+        if t == "FP":  # futbol oyuncu: oynamadıysa iade
+            _, pid, stat, ou, line = k
+            pl = (res.get("players") or {}).get(str(pid))
+            if res.get("players") is None:
+                return None
+            if not pl or not pl.get("played"):
+                return "iade"
+            r = _ou(pl.get(stat, 0), ou, line)
             return "iade" if r is None else r
         if t == "MS":
             _, stat, ou, line = k
@@ -249,7 +262,7 @@ def clv(sel, res):
     return sel["Oran"] / co - 1 if co else None
 
 
-CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu"]
+CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu"]
 
 
 def scorecard(b, R, unit=1.0):
@@ -264,12 +277,15 @@ def scorecard(b, R, unit=1.0):
         o[0] += 1
         o[1] += 1 if s is True else 0
         o[2] += x["p"]
-        o[3] += (x["Oran"] - 1) if s is True else -1
+        if x.get("Gerçek", True):  # tahmini oranlı seçimde kâr hesabı yanıltıcı olur
+            o[3] += (x["Oran"] - 1) if s is True else -1
 
     for x in b.get("israr") or []:
         single("💎 Israrlı", x)
     for x in b.get("top") or []:
         single("⚽ Tekli" if x["Spor"] == "⚽" else "🏀 Tekli", x)
+    for x in b.get("fprops") or []:
+        single("⚽ Oyuncu", x)
 
     def combo(cat, k):
         rows, status, odds = grade_combo(k, R)
