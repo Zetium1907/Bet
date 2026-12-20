@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v31"
-REQUIRED = {"espn": "v25", "soccer": "v26", "nba": "v31", "coupons": "v20", "results": "v20", "extra": "v16", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v32"
+REQUIRED = {"espn": "v25", "soccer": "v32", "nba": "v31", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -589,6 +589,25 @@ def soccer_analysis_raw(ev, mw, key):
         res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
     except Exception:
         res["tstat_exp"], res["tstat_sel"], res["tstat_n"] = None, [], (0, 0)
+        prof = {"home": None, "away": None}
+    # 👟 oyuncu bahisleri: şut · isabetli şut · gol (yalnız üst)
+    try:
+        lu_ = soccer.lineups(S)
+        fp, fsel = {}, []
+        for i, s_ in enumerate(("home", "away")):
+            lam_t = res["lam"][i]
+            pf = prof.get(s_) or {}
+            ex = ((res.get("tstat_exp") or {}).get(s_) or {}).get("total")
+            kS = max(0.8, min(1.25, ex / pf["for"]["total"])) if ex and pf.get("for", {}).get("total") else \
+                max(0.85, min(1.15, (lam_t / max(0.4, pf.get("gf") or 1.35)) ** 0.4))
+            kG = max(0.7, min(1.4, (lam_t / max(0.4, pf.get("gf") or 1.35)) ** 0.85))
+            absent = [x.get("Oyuncu") for x in (absn[i] if absn else []) if not x.get("uyari")]
+            fp[s_] = soccer.player_shot_props(lu_.get(s_) if res.get("confirmed") else None, past[s_], res[s_]["id"],
+                                              extra.roster(lg, res[s_]["id"]), lam_t, kS, kG, absent, res[s_]["name"])
+            fsel += soccer.fprop_picks(fp[s_], s_)
+        res["fprops"], res["fprop_sel"] = fp, fsel
+    except Exception:
+        res["fprops"], res["fprop_sel"] = {}, []
     return res
 
 
@@ -623,6 +642,7 @@ def _img(url):
 
 def match_list(key, evs, label, nba_=False):
     """Maç listesi: başlama saatine göre şeritler, lig/takım logolu kartlar. Dokununca seçilir (klavye açılmaz)."""
+    evs = list({e["id"]: e for e in evs}.values())  # aynı maç iki kez gelirse (iki gün/turnuva listesi) tek göster
     ids = [e["id"] for e in evs]
     if ss.get(key) not in ids:
         ss[key] = ids[0]
@@ -729,6 +749,42 @@ def soccer_pre():
     show_soccer(a)
 
 
+def fprop_panel(a):
+    """👟 Oyuncu bahisleri: şut · isabetli şut · gol — yalnız ÜST, sağdaki asgari oran."""
+    fp = a.get("fprops") or {}
+    if not any(fp.values()):
+        st.write("Oyuncu verisi alınamadı (son maç kutuları ya da kadro yok).")
+        return
+    if not a.get("confirmed"):
+        st.caption("İlk 11 henüz açıklanmadı: yalnız son maçlarda düzenli ilk 11'de başlayanlar gösteriliyor ve yedek kalma ihtimali "
+                   "olasılığa katıldı. Kadro açıklanınca (maçtan ~1 saat önce) hesap kesinleşir.")
+    picks = sorted(a.get("fprop_sel") or [], key=lambda x: (-x["Yıldız"], -x["p"]))[:6]
+    if picks:
+        st.markdown("<div class='cp'><div class='t'><b>⭐ Öne çıkan oyuncu bahisleri</b><i>sağdaki = asgari oran</i></div>"
+                    + "".join(f"<div class='leg'><div class='m'>{stars(x['Yıldız'])} {pct(x['p'])} · adil oran {1 / x['p']:.2f}</div>"
+                              f"<div class='b'>{html.escape(x['Bahis'])}</div><div class='o'>{ledger.min_odds(x['p']):.2f}</div></div>"
+                              for x in picks) + "</div>", unsafe_allow_html=True)
+    for side, team in (("home", a["home"]), ("away", a["away"])):
+        pl = (fp.get(side) or [])[:7]
+        if not pl:
+            continue
+        cards = []
+        for x in pl:
+            pills = []
+            for r in x["rows"]:
+                if 0.30 <= r["p"] <= 0.92:
+                    lbl = "Gol" if r["stat"] == "goal" else f"{'Şut' if r['stat'] == 'shots' else 'İsabetli'} {int(r['line'] + 0.5)}+"
+                    pills.append(f"<span class='pill {'g' if 0.52 <= r['p'] <= 0.76 else ''}'>{lbl}: {pct(r['p'])} · {ledger.min_odds(r['p']):.2f}</span>")
+            cards.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{html.escape(x['Oyuncu'])}</b>"
+                         f"<i>{x['Mevki']} · ~{x['Dk']:.0f} dk</i></div>"
+                         f"<div class='ds'>Beklenen: {x['Şut']:.1f} şut · {x['İsabetli']:.1f} isabetli · gol %{x['Gol'] * 100:.0f}"
+                         f" · {x['n']} maçlık veri</div><div class='pills'>{''.join(pills)}</div></div>")
+        st.markdown(f"**{'🏠' if side == 'home' else '✈️'} {html.escape(team['name'])}**")
+        st.markdown("".join(cards), unsafe_allow_html=True)
+    st.caption("Şut 2+ = en az 2 şut (2.5 değil 1.5 üstü). Her kutuda olasılık · asgari oran. Nesine'deki oran asgari orandan yüksekse "
+               "değerli. Yeşil olanlar ne çok kolay (düşük oranlı) ne de piyango. Oyuncu oynamazsa bahis genelde iade edilir.")
+
+
 def show_soccer(a):
     H, A = a["home"], a["away"]
     st.markdown(teams_html(H["name"], A["name"], "", H.get("logo"), A.get("logo")), unsafe_allow_html=True)
@@ -784,7 +840,8 @@ def show_soccer(a):
                    "⭐ = en değerli bahisler (4-5 yıldız). Olasılık = o bahsin tutma ihtimali. Değer = olasılık × oran − 1. "
                    "Tutar = kasanıza göre kesirli Kelly (en fazla kasanın %3'ü). Tek maçta garanti değildir.")
         m_ = {"id": a["eid"], "lg": a["lg"], "label": f"{H['name']} – {A['name']}", "time": f"{a['kickoff']:%H:%M}"}
-        add_bet_ui(f"s{a['eid']}", coupons.candidates(m_, a["recs"], None, a["confidence"], "⚽", a.get("tstat_sel"), allow_asian=True))
+        add_bet_ui(f"s{a['eid']}", coupons.candidates(m_, a["recs"], None, a["confidence"], "⚽", a.get("tstat_sel"), allow_asian=True)
+                   + coupons.fprop_candidates(m_, a.get("fprop_sel")))
         if a.get("margins"):
             st.caption("Site marjı (1X2): " + " · ".join(f"{bm} %{m * 100:.1f}" for bm, m in a["margins"]) + " — düşük marj = daha adil oran.")
     else:
@@ -804,7 +861,9 @@ def show_soccer(a):
         lm, lk = a["lam_model"], a["lam_market"]
         st.caption(f"Model: {lm[0]:.2f}–{lm[1]:.2f} · Oranlar: " + (f"{lk[0]:.2f}–{lk[1]:.2f}" if lk else "yok"))
     st.markdown("#### Ayrıntılar")
-    d1, d2, d3 = st.tabs(["🩹 Eksikler · hakem", "📊 İstatistik", "🧠 Neden?"])
+    d1, d2, d4, d3 = st.tabs(["🩹 Eksikler · hakem", "📊 İstatistik", "👟 Oyuncular", "🧠 Neden?"])
+    with d4:
+        fprop_panel(a)
     with d1:
         xg = a.get("xg")
         if xg and xg[0] and xg[1]:
@@ -1247,6 +1306,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
         extra_m = (a.get("sim") or {}).get("special") or coupons.special_markets(
             a["lam"], soccer.score_matrix(*a["lam"]), (a.get("h1_share") or (None,))[0])
         pool += coupons.candidates(m, a["recs"], extra_m, a["confidence"], "⚽", a.get("tstat_sel"))
+        pool += coupons.fprop_candidates(m, a.get("fprop_sel"))
     if with_nba:
         stand = espn.nba_standings()
         for e in espn.nba_events(day):
@@ -1293,6 +1353,14 @@ def build_bundle(pool):
     Futbol ve NBA kuponları ayrı kurulur (karışık kupon yok)."""
     reg = coupons.Consistency()
     scen_cache = {}
+    fpool = [x for x in pool if x.get("Tür") == "fprop"]
+    pool = [x for x in pool if x.get("Tür") != "fprop"]
+    fprops, per = [], {}
+    for x in sorted(fpool, key=lambda x: (-(x.get("Yıldız") or 1), -x["p"])):
+        if per.get(x["mid"], 0) >= 2 or len(fprops) >= 10:
+            continue
+        per[x["mid"]] = per.get(x["mid"], 0) + 1
+        fprops.append(x)
 
     def fit(x):
         if not x.get("lam"):
@@ -1333,7 +1401,7 @@ def build_bundle(pool):
         else:
             scen[mid] = {"Maç": f"{c0['Spor']} {c0['Saat']} {c0['Maç']}", "Senaryo": "", "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
     return {"israr": israr, "top": top, "kombine": kom, "kombine_nba": kom_n, "stat": stat, "props": props, "system": system,
-            "scen": list(scen.values())}
+            "scen": list(scen.values()), "fprops": fprops}
 
 
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
@@ -1650,6 +1718,7 @@ def show_bundle(b, unit, results_map=None):
             st.caption("Gerçek oranlı, değeri en az %5. Tutar kasanıza göre kesirli Kelly. Sitedeki oran düşükse değer azalır.")
         else:
             st.write("Bugün futbolda değeri %5'i geçen seçim yok.")
+        fprops_box(b.get("fprops") or [], R)
         st.markdown("#### Profesyonel kombineler (en fazla 2-3 maç)")
         if not b["kombine"]:
             st.write("Kurallara uyan (gerçek oran, pozitif değer) kombine yok.")
@@ -1691,8 +1760,30 @@ def show_bundle(b, unit, results_map=None):
         st.caption("Haberlerde 'oynamayacak / şüpheli' görünen oyuncular kuponlara alınmaz.")
 
 
+def fprops_box(sel, R):
+    st.markdown("#### 👟 Futbol oyuncu bahisleri (şut · isabetli şut · gol)")
+    if not sel:
+        st.write("Bugün öne çıkan futbol oyuncu bahsi yok.")
+        return
+    last = None
+    for x in by_time(sel):
+        if x.get("Saat") != last:
+            last = x.get("Saat")
+            st.markdown(f"<div class='slot'>🕒 {html.escape(last or '')}</div>", unsafe_allow_html=True)
+        res_ = f"{results.ICON[results.settle(x, R.get(x['mid']))]} " if R is not None else ""
+        st.markdown(f"<div class='cp' style='padding-bottom:8px'>" + leg_cards([{**x, "Bahis": res_ + x["Bahis"]}])
+                    + f"<div class='pills'><span class='pill g'>Olasılık {pct(x['p'])}</span>"
+                      f"<span class='pill'>Asgari oran {ledger.min_odds(x['p']):.2f}</span>"
+                      f"<span class='pill'>{'✅ ilk 11 açıklandı' if x.get('k11') else '⏳ ilk 11 bekleniyor'}</span></div></div>",
+                    unsafe_allow_html=True)
+    st.caption("Bu pazarların oranı veri kaynağında yok: Nesine'deki oran asgari orandan yüksekse oynayın, değilse geçin. "
+               "Yalnız 'üst' seçilir; ilk 11 açıklandıktan sonra hesap daha güvenilirdir.")
+    if R is None:
+        add_bet_ui("dayfp", sel)
+
+
 def all_selections(b):
-    sel = list(b["top"]) + list(b.get("israr") or [])
+    sel = list(b["top"]) + list(b.get("israr") or []) + list(b.get("fprops") or [])
     for _, _, k in b["kombine"] + b["props"] + (b.get("kombine_nba") or []):
         sel += k["secimler"]
     for _, k in b["stat"]:
@@ -1859,7 +1950,7 @@ def karne_view():
             flag = ("🔴 model aşırı iyimser" if n >= 15 and gap < -0.10 else "🟡 az veri" if n < 15 else
                     "🟢 beklentiyle uyumlu" if abs(gap) <= 0.06 else ("🟢 beklentinin üstünde" if gap > 0 else "🟡 beklentinin altında"))
             pills = [(f"Tutan {h}/{n} (%{act * 100:.0f})", "g" if gap >= -0.05 else "r"), (f"Model beklentisi %{exp_ * 100:.0f}", ""),
-                     (f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
+                     ] + ([(f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] if cat != "⚽ Oyuncu" else []) + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
             cards.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{cat}</b><i>{flag}</i></div><div class='pills'>"
                          + "".join(f"<span class='pill {c}'>{html.escape(t)}</span>" for t, c in pills) + "</div></div>")
         st.markdown("".join(cards), unsafe_allow_html=True)
@@ -2336,7 +2427,13 @@ bet365 canlı oranında değer.
 
 **NBA:** Takım sayı ortalamaları + sakatlıklar + arka arkaya maç, piyasa handikabı/toplamıyla harmanlanır.
 Oyuncu çizgileri: son 10/5 maç ve sezon ortalaması; maç temposu, eksik takım arkadaşının bıraktığı pay,
-fark açılma riski, iç/dış saha farkı. Canlıda (yalnız takım bazlı): tempo (üst/alt), seriler, maçın kopması.
+fark açılma riski, iç/dış saha farkı.
+
+**⚽ Oyuncu bahisleri:** şut · isabetli şut · gol (yalnız üst). Oyuncunun sezon ve son maç şut sayıları 90 dakikaya çevrilir,
+az veride mevki ortalamasına çekilir; beklenen süre (ilk 11 / oyundan çıkma alışkanlığı), takımın bu maçtaki beklenen şut ve gol
+sayısı (rakip savunması dahil) katılır. Oran kaynakta yok: sitedeki oran asgari orandan yüksekse değerlidir.
+
+Canlıda (yalnız takım bazlı): tempo (üst/alt), seriler, maçın kopması.
 
 **İşaretler:** ⭐ en değerli bahisler (4-5 yıldız) · 🔥 son saatlerde oranı belirgin düşen maç (büyük para girişi) ·
 ≈ tahmini oran. **Tutar:** kasanıza göre kesirli Kelly (kenar çubuğu), en fazla kasanın %3'ü.
