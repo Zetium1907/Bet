@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-__version__ = "v25"
+__version__ = "v35"
 
 import hashlib
 import json
@@ -275,6 +275,7 @@ def nba_gamelog(aid):
                     "opp": (m.get("opponent") or {}).get("abbreviation"),
                     "MIN": num("MIN"), "PTS": num("PTS"), "REB": num("REB"), "AST": num("AST"),
                     "3PM": num("3PT", made=True), "PF": num("PF"),
+                    "eid": str(ev.get("eventId") or m.get("id") or ""), "team": (m.get("team") or {}).get("abbreviation"),
                 })
     rows.sort(key=lambda r: r["date"] or "", reverse=True)
     return rows
