@@ -18,7 +18,7 @@ import streamlit as st
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
 APP_VERSION = "v35"
-REQUIRED = {"espn": "v35", "soccer": "v32", "nba": "v35", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35"}  # her dosyanın beklenen sürümü
+REQUIRED = {"espn": "v35", "soccer": "v32", "nba": "v35", "coupons": "v32", "results": "v35", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -1114,7 +1114,7 @@ def c_nba_analysis(ev, mw, key, nonce):
     except Exception:
         defense = {}
     mx = matchup.saved() if ss.get("bt_on", True) else None
-    if mx and any(P.get("alpha") for P in (mx.get("params") or {}).values()):
+    if mx and not mx.get("error"):
         defense = {**defense, "_mx": mx}
     ml = nbaml.predict if (ss.get("bt_on", True) and nbaml.saved()) else None
     props = nba.player_props(g, profiles, lines, defense, ml)
@@ -1453,6 +1453,9 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             pool += coupons.candidates(m, g["recs"], None, 0.6, "🏀")
             if d:
                 pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2 and "durumu:" not in (r.get("Not") or "")])
+                pool += [{**coupons._base(m, "🏀"), "Bahis": f"{r['Oyuncu']} {r['İstatistik']} Üst {r['Çizgi']:g}", "Tür": "plog",
+                          "kod": ("PP", r["pid"], r["İstatistik"], "Üst", r["Çizgi"]), "p": r["Olasılık"], "Oran": r["Oran"],
+                          "Gerçek": False, "real": bool(r.get("Gerçek çizgi"))} for r in d["props"] if r["Olasılık"] >= 0.5]
     return pool, n, errs, hot
 
 
@@ -1472,7 +1475,9 @@ def build_bundle(pool):
     reg = coupons.Consistency()
     scen_cache = {}
     fpool = [x for x in pool if x.get("Tür") == "fprop"]
-    pool = [x for x in pool if x.get("Tür") != "fprop"]
+    plog = [{k_: x[k_] for k_ in ("Bahis", "mid", "Spor", "Saat", "Maç", "kod", "p", "Oran", "Gerçek", "real", "lg")}
+            for x in pool if x.get("Tür") == "plog"][:400]
+    pool = [x for x in pool if x.get("Tür") not in ("fprop", "plog")]
     fprops, per = [], {}
     for x in sorted(fpool, key=lambda x: (-(x.get("Yıldız") or 1), -x["p"])):
         if per.get(x["mid"], 0) >= 2 or len(fprops) >= 10:
@@ -1519,7 +1524,7 @@ def build_bundle(pool):
         else:
             scen[mid] = {"Maç": f"{c0['Spor']} {c0['Saat']} {c0['Maç']}", "Senaryo": "", "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
     return {"israr": israr, "top": top, "kombine": kom, "kombine_nba": kom_n, "stat": stat, "props": props, "system": system,
-            "scen": list(scen.values()), "fprops": fprops}
+            "scen": list(scen.values()), "fprops": fprops, "plog": plog}
 
 
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
@@ -2099,6 +2104,25 @@ def karne_save(day, sc):
     book().save_file("karne.json", kr)
 
 
+def calib_card(title, bins, note="", min_n=1):
+    """Kalibrasyon kartı: model '%62' dediğinde gerçekte yüzde kaçı tuttu (çubukla)."""
+    rows = []
+    for b in bins:
+        if b["n"] < min_n:
+            continue
+        gap = b["hit"] - b["p"]
+        cls = "g" if abs(gap) <= 0.03 else ("r" if gap < 0 else "g")
+        rows.append(f"<div class='leg'><div class='m'>Model %{b['p'] * 100:.0f} dedi · {b['n']} seçim</div>"
+                    f"<div class='b'>Gerçekte %{b['hit'] * 100:.0f} tuttu</div>"
+                    f"<div class='o'>{round(gap * 100):+d}</div>"
+                    f"<div class='gauge' style='margin:6px 0 2px'><div class='f {'' if gap >= -0.03 else 'r'}' style='width:{b['hit'] * 100:.0f}%'></div>"
+                    f"<div class='mk' style='left:{b['p'] * 100:.0f}%'></div></div></div>")
+    if not rows:
+        return
+    st.markdown(f"<div class='cp'><div class='t'><b>{html.escape(title)}</b><i>sarı = modelin dediği</i></div>{''.join(rows)}"
+                + (f"<div class='ds' style='margin-top:6px'>{html.escape(note)}</div>" if note else "") + "</div>", unsafe_allow_html=True)
+
+
 def karne_view():
     """📊 Önerilerin karnesi: türe göre tutma oranı, modelin beklediği oran ve birim kâr."""
     kr = ss.get("karne")
@@ -2108,9 +2132,15 @@ def karne_view():
         if not kr:
             st.caption("Henüz karne yok. Bir günün sonuçlarına baktıkça o günün sonuçları karneye eklenir"
                        + ("" if book().mode == "gist" else "; GITHUB_TOKEN olmadığı için karne sunucu yeniden başlayınca silinir") + ".")
-        tot = {}
+        tot, pbins = {}, {}
         for d_, sc in kr.items():
+            for lo, v in (sc.get("_pbins") or {}).items():
+                c_ = pbins.setdefault(lo, [0, 0, 0.0])
+                for i in range(3):
+                    c_[i] += v[i]
             for cat, v in sc.items():
+                if cat.startswith("_"):
+                    continue
                 t = tot.setdefault(cat, [0, 0, 0.0, 0.0, 0, 0])
                 for i in range(6):
                     t[i] += v[i]
@@ -2124,10 +2154,14 @@ def karne_view():
             flag = ("🔴 model aşırı iyimser" if n >= 15 and gap < -0.10 else "🟡 az veri" if n < 15 else
                     "🟢 beklentiyle uyumlu" if abs(gap) <= 0.06 else ("🟢 beklentinin üstünde" if gap > 0 else "🟡 beklentinin altında"))
             pills = [(f"Tutan {h}/{n} (%{act * 100:.0f})", "g" if gap >= -0.05 else "r"), (f"Model beklentisi %{exp_ * 100:.0f}", ""),
-                     ] + ([(f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] if cat != "⚽ Oyuncu" else []) + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
+                     ] + ([(f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] if cat not in ("⚽ Oyuncu", "🏀 Olasılık testi") else []) + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
             cards.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{cat}</b><i>{flag}</i></div><div class='pills'>"
                          + "".join(f"<span class='pill {c}'>{html.escape(t)}</span>" for t, c in pills) + "</div></div>")
         st.markdown("".join(cards), unsafe_allow_html=True)
+        if pbins:
+            calib_card("📏 NBA oyuncu olasılıkları gerçekte", [{"lo": float(lo), "n": v[0], "p": v[2] / v[0], "hit": v[1] / v[0]}
+                                                             for lo, v in sorted(pbins.items()) if v[0]],
+                       "Her gün tüm oyuncu tahminleri (üst %50+) kaydedilir ve maç sonucuyla karşılaştırılır. 30+ seçimli satırlar anlamlıdır.")
         if tot:
             st.caption("Tutan: sonuçlanan seçimlerin kaçı tuttu. Model beklentisi: o seçimlere verdiğimiz olasılıkların ortalaması; ikisi "
                        "yakınsa olasılıklar dürüst demektir. Birim kâr: her öneriye 1 birim yatırılsaydı. 15 seçimden az veriyle karar vermeyin.")
@@ -2163,9 +2197,11 @@ def nba_test_box():
     if not s:
         st.caption("Ligdeki tüm oyuncuların bu sezonki maçları indirilir (ilk seferde 1-3 dk). Her maç için yalnız o maçtan önceki "
                    "veriyle tahmin yapılır; sezonun son %30'unda XGBoost ile mevcut formül yarışır.")
+        mx_test_box()
         return
     if s.get("error"):
         st.warning(s["error"])
+        mx_test_box()
         return
     cards = []
     for k, r in (s.get("stats") or {}).items():
@@ -2180,6 +2216,10 @@ def nba_test_box():
                 + "".join(cards) + "</div></div>", unsafe_allow_html=True)
     st.caption("Yeşil olanlarda oyuncu tahmininin temeli XGBoost'tan gelir (ev/deplasman, dinlenme ve süre eğilimi onun içinde); "
                "tempo, eksik takım arkadaşı, fark açılma riski ve rakip zaafı yine üstüne eklenir. Maç sayfasında notlarda 🤖 görünür.")
+    mx_test_box()
+
+def mx_test_box():
+    """🛡️ Rakip zaafı testi + 📏 olasılık kalibrasyonu sonuçları."""
     mx = matchup.saved()
     if mx and not mx.get("error"):
         pills = []
@@ -2198,6 +2238,20 @@ def nba_test_box():
         st.caption("Her maç için yalnız o maçtan önceki veriyle rakibin o roldeki oyunculara yedirdiği hesaplandı ve tahmin buna göre "
                    "düzeltildi. Etki gücü sezonun ilk %70'inde seçildi, son %30'da zaafsız tahminle karşılaştırıldı. Yeşil olanlar maç "
                    "sayfasındaki oyuncu tahminlerinde kullanılır; diğerlerinde rakip zaafı hesaba katılmaz.")
+        cal = mx.get("calib") or {}
+        if cal:
+            ck = st.segmented_control("Kalibrasyon", [k for k in ("PTS", "REB", "AST", "3PM", "PRA") if k in cal], default="PTS",
+                                      format_func=lambda k: SN[k], key="calk", label_visibility="collapsed") or "PTS"
+            c_ = cal[ck]
+            calib_card(f"📏 {SN[ck]} olasılıkları · geçmiş maç testi", c_["after"],
+                       ("Düzeltme uygulandı: " + " · ".join(([f"yayılım ×{c_['c']:.2f}"] if c_["c"] != 1 else [])
+                                                             + ([f"tahmin ×{c_['b']:.2f}"] if c_["b"] != 1 else []))
+                        + f" (log-kayıp {c_['ll0']:.4f} → {c_['ll1']:.4f})."
+                        if c_["use"] else "Model zaten dengeli; düzeltme gerekmedi.")
+                       + f" Sezonun son %30'u, {c_['n']} çizgi.", min_n=30)
+            if c_["use"]:
+                with st.expander("Düzeltme öncesi"):
+                    calib_card(f"{SN[ck]} · düzeltme öncesi", c_["before"], min_n=30)
 
 
 def xgb_pill(r):
@@ -2230,7 +2284,7 @@ def test_tab():
         sv = backtest.run_all(progress=lambda f, lg: bar.progress(f, f"{LG_NAME.get(lg, lg)} test ediliyor…"))
         bar.empty()
         st.cache_data.clear()
-    with st.expander("🏀 NBA oyuncu tahmini testi (XGBoost)", expanded=False):
+    with st.expander("🏀 NBA oyuncu testi (XGBoost · rakip zaafı · olasılık)", expanded=False):
         nba_test_box()
     if not sv:
         st.info("Henüz test yapılmadı. 'Testi çalıştır'a basın (7 lig, ~4 sezon; 1-3 dakika sürebilir).")
