@@ -8,7 +8,7 @@ Test: tarihe göre son %30 maç test; mevcut formül (sezon %55 + son 10 %30 + s
 """
 from __future__ import annotations
 
-__version__ = "v27"
+__version__ = "v35"
 
 import json
 import math
@@ -66,17 +66,37 @@ def current_formula(f):
     return base * max(0.85, min(1.15, (ml5 / mavg) ** 0.5 if mavg else 1.0))
 
 
-def collect(progress=None):
-    """Ligdeki tüm takım kadrolarının oyuncu kayıtları → {oyuncu_id: satırlar (eskiden yeniye)}"""
+LEAGUE = CACHE / "nba_league.json"
+
+
+def collect_league(progress=None, max_age=6 * 3600):
+    """Ligdeki tüm takım kadrolarının oyuncu kayıtları + mevkileri (diskte 6 saat saklanır; XGBoost ve rakip zaafı testi ortak kullanır)."""
+    try:
+        d = json.loads(LEAGUE.read_text())
+        if time.time() - d["t"] < max_age:
+            return {"players": {k: _rows_asc(v) for k, v in d["players"].items()}, "pos": d["pos"]}
+    except Exception:
+        pass
     tids = list(espn.nba_standings().keys())
     if progress:
         progress(0.05, "kadrolar")
     rosters = pmap(espn.nba_roster, tids, workers=8)
-    ids = sorted({str(a.get("id")) for ros in rosters for a in (ros or []) if a.get("id")})
+    pos = {str(a.get("id")): (a.get("position") or {}).get("abbreviation") for ros in rosters for a in (ros or []) if a.get("id")}
+    ids = sorted(pos)
     if progress:
         progress(0.15, f"{len(ids)} oyuncunun maç kayıtları")
     logs = pmap(espn.nba_gamelog, ids, workers=8)
-    return {i: _rows_asc(lg) for i, lg in zip(ids, logs) if lg}
+    raw = {i: lg for i, lg in zip(ids, logs) if lg}
+    try:
+        LEAGUE.write_text(json.dumps({"t": time.time(), "players": raw, "pos": pos}))
+    except Exception:
+        pass
+    return {"players": {k: _rows_asc(v) for k, v in raw.items()}, "pos": pos}
+
+
+def collect(progress=None):
+    """Ligdeki tüm takım kadrolarının oyuncu kayıtları → {oyuncu_id: satırlar (eskiden yeniye)}"""
+    return collect_league(progress)["players"]
 
 
 def dataset(players, k):
