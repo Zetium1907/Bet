@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v32"
+__version__ = "v35"
 
 import json
 import math
@@ -262,7 +262,8 @@ def clv(sel, res):
     return sel["Oran"] / co - 1 if co else None
 
 
-CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu"]
+PBINS = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
+CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu", "🏀 Olasılık testi"]
 
 
 def scorecard(b, R, unit=1.0):
@@ -286,6 +287,20 @@ def scorecard(b, R, unit=1.0):
         single("⚽ Tekli" if x["Spor"] == "⚽" else "🏀 Tekli", x)
     for x in b.get("fprops") or []:
         single("⚽ Oyuncu", x)
+    pb = {}
+    for x in b.get("plog") or []:  # 📏 tüm oyuncu tahminleri: söylenen olasılık gerçekte tutuyor mu?
+        s = settle(x, R.get(x["mid"]))
+        if s not in (True, False):
+            continue
+        o = out["🏀 Olasılık testi"]
+        o[0] += 1
+        o[1] += 1 if s else 0
+        o[2] += x["p"]
+        lo = max(lo_ for lo_ in PBINS if x["p"] >= lo_)
+        c = pb.setdefault(f"{lo:.2f}", [0, 0, 0.0])
+        c[0] += 1
+        c[1] += 1 if s else 0
+        c[2] += x["p"]
 
     def combo(cat, k):
         rows, status, odds = grade_combo(k, R)
@@ -325,7 +340,10 @@ def scorecard(b, R, unit=1.0):
                 o[0] += 1
                 o[1] += 1 if s is True else 0
                 o[2] += c["p"]
-    return {k: v for k, v in out.items() if v[0] or v[4]}
+    sc = {k: v for k, v in out.items() if v[0] or v[4]}
+    if pb:
+        sc["_pbins"] = pb
+    return sc
 
 
 def roi(b, R, unit):
