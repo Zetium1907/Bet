@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v32"
-REQUIRED = {"espn": "v25", "soccer": "v32", "nba": "v31", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v25", "nbaml": "v27"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v33"
+REQUIRED = {"espn": "v25", "soccer": "v32", "nba": "v31", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v27"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -139,11 +139,27 @@ details.more summary::before{content:"▸ "}details.more[open] summary::before{c
 .pills{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 6px;border-top:1px solid var(--line)}
 .pill{border-radius:999px;padding:3px 10px;font-size:.78rem;font-weight:700;background:rgba(255,214,10,.10);border:1px solid var(--line)}
 .pill.g{background:rgba(46,226,122,.14);border-color:rgba(46,226,122,.5)}.pill.r{background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.5)}
+.leg .tg{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.leg .tg span{font-size:.7rem;font-weight:700;border-radius:999px;padding:1px 8px;
+background:rgba(255,214,10,.10);border:1px solid var(--line)}.leg .tg span.g{background:rgba(46,226,122,.14);border-color:rgba(46,226,122,.5)}
+.dots{display:inline-flex;gap:3px;vertical-align:middle;margin-left:4px}.dots i{width:8px;height:8px;border-radius:50%;background:rgba(239,68,68,.65)}
+.dots i.y{background:var(--grn)}
+.bars{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;align-items:end;column-gap:5px;height:90px!important;min-height:90px;position:relative;
+margin:22px 0 2px;border-bottom:1px solid var(--line)}
+.bars .bv{border-radius:5px 5px 0 0;background:rgba(239,68,68,.7);position:relative}.bars .bv.y{background:var(--grn)}
+.bars .bv small{position:absolute;top:-16px;left:-6px;right:-6px;text-align:center;font-size:.64rem;font-weight:700}
+.bars .ln{position:absolute;left:0;right:0;height:0;border-top:2px dashed var(--yel);z-index:1;pointer-events:none}
+.ax{display:flex;justify-content:space-between;font-size:.66rem;opacity:.7;margin-bottom:6px}
+.big{display:flex;align-items:baseline;gap:8px;margin:6px 0 2px}.big b{font-size:1.9rem;font-weight:800;color:var(--grn)!important;line-height:1}
+.big span{font-size:.85rem;opacity:.85}
+.gauge{height:12px;border-radius:999px;background:rgba(255,255,255,.08);position:relative;margin:10px 0 4px}
+.gauge .f{height:100%;border-radius:999px;background:linear-gradient(90deg,#2ee27a,#22c55e)}.gauge .f.r{background:linear-gradient(90deg,#f87171,#ef4444)}
+.gauge .mk{position:absolute;top:-5px;bottom:-5px;width:3px;background:var(--yel);border-radius:2px}
+.gl{display:flex;justify-content:space-between;font-size:.74rem;opacity:.85}
 button[data-variant="segmented_control"]{border-radius:12px!important;margin:2px!important;border:1px solid var(--line)!important;
 background:rgba(15,42,92,.75)!important}
-button[data-variant="segmented_control"][aria-checked="true"]{background:var(--yel)!important;border-color:var(--yel)!important;
+button[data-variant="segmented_control"][aria-checked="true"],button[data-variant="segmented_control"][aria-pressed="true"]{background:var(--yel)!important;border-color:var(--yel)!important;
 box-shadow:0 4px 14px rgba(255,214,10,.25)}
-button[data-variant="segmented_control"][aria-checked="true"] *{color:var(--navy)!important;font-weight:700!important}
+button[data-variant="segmented_control"][aria-checked="true"] *,button[data-variant="segmented_control"][aria-pressed="true"] *{color:var(--navy)!important;font-weight:700!important}
 .simbar{display:flex;height:12px;border-radius:999px;overflow:hidden;margin:6px 0 2px;border:1px solid var(--line)}
 .simbar div{height:100%}
 .bars{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;align-items:end;height:70px;margin-top:6px}
@@ -1128,6 +1144,77 @@ def nba_pre():
     show_nba(d)
 
 
+SNAME_TR = {"PTS": "Sayı", "REB": "Ribaund", "AST": "Asist", "PRA": "Sayı+Rib+Ast", "3PM": "Üçlük"}
+
+
+def nba_rec_cards(recs):
+    """Maç bahisleri: tablo yerine kartlar (öne çıkanlar açık, diğerleri katlanır)."""
+    def leg(r):
+        single = r["Değer"] >= coupons.MIN_EDGE and r["Olasılık"] >= 0.30
+        tags = [f"<span class='{'g' if r['Değer'] > 0 else ''}'>Değer {r['Değer'] * 100:+.0f}%</span>",
+                f"<span>Asgari {ledger.min_odds(r['Olasılık']):.2f}</span>"]
+        if single:
+            tags.insert(0, f"<span class='g'>✅ Tekli · {tl(kelly(r['Olasılık'], r['En iyi oran']))}</span>")
+        return (f"<div class='leg'><div class='m'>{stars(r['Yıldız'])} · olasılık {pct(r['Olasılık'])} · {html.escape(str(r.get('Site') or ''))}</div>"
+                f"<div class='b'>{html.escape(star_mark(r['Bahis'], r['Yıldız']))}</div><div class='o'>{r['En iyi oran']:.2f}</div>"
+                f"<div class='tg'>{''.join(tags)}</div></div>")
+    recs = sorted(recs, key=lambda r: (-r["Yıldız"], -r["Değer"]))
+    top = [r for r in recs if r["Yıldız"] >= 2] or recs[:1]
+    rest = [r for r in recs if r not in top]
+    st.markdown("<div class='cp'><div class='t'><b>🎯 Öne çıkanlar</b><i>sağdaki = en iyi oran</i></div>" + "".join(leg(r) for r in top)
+                + (f"<details class='more'><summary>Diğer pazarlar ({len(rest)})</summary>{''.join(leg(r) for r in rest)}</details>" if rest else "")
+                + "</div>", unsafe_allow_html=True)
+
+
+def _dots(vals, line):
+    return "<span class='dots'>" + "".join(f"<i class='{'y' if v > line else ''}'></i>" for v in reversed(vals)) + "</span>"
+
+
+def nba_prop_cards(rows, last_of):
+    """Oyuncu seçimleri: oyuncu başına bir kart; her istatistik bir satır, son 10 maç noktaları (yeşil = çizgi üstü)."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["pid"], []).append(r)
+    cards = []
+    for pid, rs in sorted(groups.items(), key=lambda kv: (-max(x["Yıldız"] for x in kv[1]), -max(x["Olasılık"] for x in kv[1]))):
+        r0 = rs[0]
+        legs = []
+        for r in sorted(rs, key=lambda x: -x["Yıldız"]):
+            last = last_of(pid, r["İstatistik"])
+            tags = [f"<span class='g'>{pct(r['Olasılık'])}</span>"]
+            if r["Değer"] is not None:
+                tags.append(f"<span class='{'g' if r['Değer'] > 0 else ''}'>Değer {r['Değer'] * 100:+.0f}%</span>")
+            tags.append(f"<span>Asgari {ledger.min_odds(r['Olasılık']):.2f}</span>")
+            tags.append(f"<span>Son 10: {html.escape(r['Son 10'])}{_dots(last, r['Çizgi']) if last else ''}</span>")
+            legs.append(f"<div class='leg'><div class='m'>{stars(r['Yıldız'])} · tahmin {r['Tahmin']:.1f} · sezon {r['Sezon']:.1f} · son 5 {r['L5']:.1f}</div>"
+                        f"<div class='b'>{html.escape(star_mark(SNAME_TR.get(r['İstatistik'], r['İstatistik']) + ' ' + r['Seçim'] + ' ' + format(r['Çizgi'], 'g'), r['Yıldız']))}</div>"
+                        f"<div class='o'>{r['Oran']:.2f}{'' if r['Gerçek çizgi'] else '*'}</div><div class='tg'>{''.join(tags)}</div></div>")
+        notes = sorted({n.strip() for x in rs for n in (x.get("Not") or "").split(",") if n.strip()})
+        cards.append(f"<div class='cp' style='padding-bottom:6px'><div class='t'><b>{html.escape(r0['Oyuncu'])}</b><i>{html.escape(r0['Takım'] or '')}"
+                     f" · {r0['MIN']:.0f} dk</i></div>" + (f"<div class='ds'>{html.escape(' · '.join(notes))}</div>" if notes else "")
+                     + "".join(legs) + "</div>")
+    st.markdown("".join(cards), unsafe_allow_html=True)
+
+
+def line_check_card(title, prob, line, est, last, extra_pills=()):
+    """Kendi çizgin: büyük olasılık + son 10 maç çubukları (kesikli çizgi = sitedeki çizgi)."""
+    pills = [f"<span class='pill'>Tahmin {est:.1f}</span>", f"<span class='pill g'>Asgari oran {ledger.min_odds(prob):.2f}</span>"]
+    if last:
+        hit = sum(1 for v in last if v > line)
+        pills.append(f"<span class='pill {'g' if hit >= len(last) / 2 else 'r'}'>Son {len(last)}'da üst {hit}/{len(last)}</span>")
+    pills += [f"<span class='pill'>{html.escape(p)}</span>" for p in extra_pills]
+    bars = ""
+    if last:
+        vals = list(reversed(last))
+        top = max(max(vals), line) * 1.12 or 1
+        bars = ("<div class='bars'>" + "".join(f"<div class='bv{' y' if v > line else ''}' style='height:{max(3, v / top * 86):.0f}px'><small>{v:.0f}</small></div>"
+                                              for v in vals)
+                + f"<div class='ln' style='bottom:{line / top * 86:.0f}px'></div></div><div class='ax'><span>← eski</span><span>çizgi {line:g}</span><span>yeni →</span></div>")
+    st.markdown(f"<div class='cp'><div class='t'><b>{html.escape(title)}</b><i>{line:g} üst</i></div>"
+                f"<div class='big'><b>{pct(prob)}</b><span>üst olasılığı · adil oran {1 / max(prob, 0.01):.2f}</span></div>"
+                f"{bars}<div class='pills'>{''.join(pills)}</div></div>", unsafe_allow_html=True)
+
+
 def show_nba(d):
     g = d["g"]
     H, A = g["home"], g["away"]
@@ -1154,7 +1241,7 @@ def show_nba(d):
         st.caption("Haberler alınamadı; maç öncesi sakatlıkları sitede kontrol edin.")
     st.markdown("#### Maç bahisleri")
     if g["recs"]:
-        st.dataframe(rec_table(g["recs"]), hide_index=True, width="stretch")
+        nba_rec_cards(g["recs"])
     else:
         st.write("Oran henüz yayınlanmadı.")
     with st.expander("Neden? — faktörler", expanded=False):
@@ -1165,20 +1252,21 @@ def show_nba(d):
         st.caption("Gerçek çizgi yok: çizgi = sezon ortalamasının altındaki ilk .5 (sitelerin çizgisi farklı olabilir). "
                    "Sitedeki çizgiyi aşağıdaki hesaplayıcıya girin. Odds API anahtarı eklerseniz gerçek çizgiler ve oranlar gelir.")
     props = d["props"]
-    c = st.columns(2)
-    stat = c[0].multiselect("İstatistik", ["PTS", "REB", "AST", "PRA", "3PM"], default=["PTS", "REB", "AST"],
-                            format_func={"PTS": "Sayı", "REB": "Ribaund", "AST": "Asist", "PRA": "Sayı+Rib+Ast", "3PM": "Üçlük"}.get)
-    min_star = c[1].select_slider("En az derece", [1, 2, 3, 4, 5], value=2)
+    stat = st.segmented_control("İstatistik", ["PTS", "REB", "AST", "PRA", "3PM"], selection_mode="multi", default=["PTS", "REB", "AST"],
+                                format_func=SNAME_TR.get, key=f"pst{d.get('eid')}", label_visibility="collapsed") or ["PTS", "REB", "AST"]
+    ms = st.segmented_control("En az derece", ["★2+", "★3+", "★4+", "Tümü"], default="★2+", key=f"pms{d.get('eid')}",
+                              label_visibility="collapsed") or "★2+"
+    min_star = 1 if ms == "Tümü" else int(ms[1])
     rows = [r for r in props if r["İstatistik"] in stat and r["Yıldız"] >= min_star]
+    prof_by = {p["id"]: p for side in (d.get("profiles") or {}).values() for p in side}
+
+    def last_of(pid, k):
+        return [x[k] for x in (prof_by.get(pid) or {}).get("rows", [])[:10] if k in x]
     if rows:
-        st.dataframe(pd.DataFrame([{
-            "Derece": stars(r["Yıldız"]), "Oyuncu": r["Oyuncu"], "Takım": r["Takım"], "İst.": r["İstatistik"],
-            "Seçim": star_mark(f"{r['Seçim']} {r['Çizgi']:g}", r["Yıldız"]), "Tahmin": f"{r['Tahmin']:.1f}", "Olasılık": pct(r["Olasılık"]),
-            "Son 10": r["Son 10"], "Oran": f"{r['Oran']:.2f}" + ("" if r["Gerçek çizgi"] else "*"),
-            "Değer": f"{r['Değer'] * 100:+.0f}%" if r["Değer"] is not None else "—",
-            "Sezon/L5": f"{r['Sezon']:.1f} / {r['L5']:.1f}", "Not": r["Not"]} for r in rows]).pipe(green), hide_index=True, width="stretch")
-        st.caption("* varsayılan oran. Olasılık, son 10/5 maç ve sezon ortalamasının ağırlıklı karışımı; maç temposu, eksik takım "
-                   "arkadaşları, fark açılma riski, arka arkaya maç ve iç/dış saha farkıyla düzeltilir.")
+        nba_prop_cards(rows, last_of)
+        st.caption("Sağdaki oran (* = sitenin çizgisi yok, varsayılan oran). Noktalar son 10 maç: yeşil = çizginin üstü, en sağdaki en yeni. "
+                   "Tahmin; son 10/5 maç ve sezon ortalaması, maç temposu, eksik takım arkadaşları, fark açılma riski, arka arkaya maç "
+                   "ve iç/dış saha farkıyla düzeltilir.")
     else:
         st.write("Bu filtreye uyan seçim yok.")
 
@@ -1192,19 +1280,41 @@ def show_nba(d):
         row = next(r for r in props if (r["Oyuncu"], r["İstatistik"]) == pick)
         ln = c[1].number_input("Sitedeki çizgi", value=float(row["Çizgi"]), step=0.5, format="%.1f")
         po = nba.custom_prob(row, ln)
-        pl = next((p for side in d["profiles"].values() for p in side if p["id"] == row["pid"]), None)
-        last = [r[row["İstatistik"]] for r in (pl or {}).get("rows", [])[:10]]
-        hit = sum(1 for v in last if v > ln)
-        kpis([("Tahmin", f"{row['Tahmin']:.1f}"), (f"Üst {ln:g}", pct(po)), ("Asgari oran (üst)", f"{ledger.min_odds(po):.2f}"),
-              ("Son 10'da üst", f"{hit}/{len(last)}")])
-        if last:
-            st.caption("Son 10 maç: " + ", ".join(f"{v:.0f}" for v in last))
+        line_check_card(f"{row['Oyuncu']} · {SNAME_TR.get(row['İstatistik'], row['İstatistik'])}", po, ln, row["Tahmin"],
+                        last_of(row["pid"], row["İstatistik"]))
+        st.caption("Sitenizdeki oran asgari orandan yüksekse üst değerlidir.")
 
     with st.expander("Sakatlık listesi", expanded=False):
         for side in ("away", "home"):
             t = g[side]
             items = d["inj"].get(t["id"], {})
             st.write(f"**{t['name']}**: " + ("; ".join(f"{v[2]} — {v[0]} ({v[1]})" for v in items.values()) if items else "bildirilen yok"))
+
+
+def live_nba_card(r, T):
+    """Canlı NBA: toplam göstergesi (çizgi işaretli) + kazanma olasılığı çubuğu."""
+    rem = max(0.0, r.get("rem") or 0)
+    rem_s = f"{int(rem)}:{int(round(rem % 1 * 60)):02d}"
+    ha, aa = T["home"].get("abbr") or "Ev", T["away"].get("abbr") or "Dep"
+    ph = r.get("p_home") or 0.5
+    parts = [f"<div class='cmp'><b>{pct(ph)}</b><span>Kazanma olasılığı<small>🏠 {html.escape(ha)} · {html.escape(aa)} ✈️</small></span><b>{pct(1 - ph)}</b></div>"
+             f"<div class='cbar'><div class='ch' style='width:{ph * 100:.0f}%'></div><div class='ca' style='width:{100 - ph * 100:.0f}%'></div></div>"]
+    if r.get("line"):
+        proj, ln = r["proj_t"], r["line"]
+        top = max(proj, ln) * 1.12
+        po = r.get("p_over")
+        parts.append(f"<div class='big' style='margin-top:14px'><b>{proj:.0f}</b><span>tahmini toplam · çizgi {ln:g}"
+                     + (f" · üst {pct(po)}" if po is not None else "") + "</span></div>"
+                     f"<div class='gauge'><div class='f {'' if proj > ln else 'r'}' style='width:{proj / top * 100:.0f}%'></div>"
+                     f"<div class='mk' style='left:{ln / top * 100:.0f}%'></div></div>"
+                     f"<div class='gl'><span>{'çizginin üstünde' if proj > ln else 'çizginin altında'} ({proj - ln:+.0f})</span><span>sarı = çizgi</span></div>")
+    else:
+        parts.append(f"<div class='big' style='margin-top:14px'><b>{r['proj_t']:.0f}</b><span>tahmini toplam (çizgi yok)</span></div>")
+    pills = [f"<span class='pill'>⏱️ Kalan {rem_s}</span>"]
+    if r.get("pace48"):
+        pills.append(f"<span class='pill'>48 dk tempo {r['pace48']:.0f}</span>")
+    st.markdown("<div class='cp'>" + "".join(parts) + f"<div class='pills' style='margin-top:10px'>{''.join(pills)}</div></div>",
+                unsafe_allow_html=True)
 
 
 @guard
@@ -1267,9 +1377,7 @@ def nba_live_tab():
         st.markdown(score_html(T["home"].get("name"), T["away"].get("name"), f"{s['score'][0]:.0f}", f"{s['score'][1]:.0f}",
                                f"{s['period']}. çeyrek · {html.escape(str(s['clock']))} · güncellendi {datetime.now(TZ):%H:%M:%S}",
                                T["home"].get("logo"), T["away"].get("logo")), unsafe_allow_html=True)
-        kpis([("Tahmini toplam", f"{r['proj_t']:.0f}"), ("Çizgi", f"{r['line']:g}" if r["line"] else "—"),
-              ("Üst olasılığı", pct(r["p_over"]) if r["p_over"] is not None else "—"), ("48 dk tempo", f"{r['pace48']:.0f}" if r["pace48"] else "—"),
-              (f"🏠 {T['home'].get('abbr')} kazanır", pct(r["p_home"])), ("Kalan dk", f"{r['rem']:.0f}")])
+        live_nba_card(r, T)
         render_feed(f"n{eid}")
         radar_table(rows)
     panel()
@@ -2322,12 +2430,8 @@ def el_pre():
                 p = allp[i][1]
                 r = elg.prop_check(p, k or "PTS", line, oo or None, ou or None)
                 s = p["st"][k or "PTS"]
-                msg = (f"**{p['name']} {elg.SNAME[k or 'PTS']} {line:g}** — tahmin {s['mu']:.1f} (sezon {s['season']:.1f}). "
-                       f"Üst %{r['p_over'] * 100:.0f} (asgari {ledger.min_odds(r['p_over']):.2f}).")
-                for nm, v in (("Üst", r["v_over"]),):
-                    if v is not None:
-                        msg += f" {nm} değeri {v * 100:+.0f}%."
-                (st.success if (r["v_over"] or -1) > 0.03 else st.info)(msg)
+                ex = [f"Sezon {s['season']:.1f}"] + ([f"Değer {r['v_over'] * 100:+.0f}%"] if r.get("v_over") is not None else [])
+                line_check_card(f"{p['name']} · {elg.SNAME[k or 'PTS']}", r["p_over"], line, s["mu"], s.get("last") or [], ex)
 
 
 @guard
