@@ -501,6 +501,10 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                 sd0 = max(st["sd"], math.sqrt(max(mu, 0.5)) * (1.0 if k in ("PTS", "PRA") else 0.9), 0.8)
                 per_min = mu / max(pl["MIN"], 8)
                 sd = math.sqrt(sd0 ** 2 + (per_min * MIN_SD) ** 2)  # oyun süresi belirsizliği de eklenir
+                cal = (((defense or {}).get("_mx") or {}).get("calib") or {}).get(k) or {}
+                if cal.get("use"):  # 📏 geçmiş maçlarla ölçülen olasılık kalibrasyonu
+                    sd *= cal.get("c", 1.0)
+                    mu *= cal.get("b", 1.0)
                 li = lines.get(k)
                 if li:
                     line, o_over, o_under, bm, real = li["line"], li.get("over"), li.get("under"), li.get("bm"), True
