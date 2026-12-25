@@ -7,7 +7,7 @@ Oran: The Odds API anahtarı varsa (basketball_euroleague) gerçek oranlar; yoks
 """
 from __future__ import annotations
 
-__version__ = "v25"
+__version__ = "v33"
 
 import math
 from datetime import datetime, timedelta, timezone
@@ -334,10 +334,11 @@ def projections(players, team_exp, team_avg, opp_def, upto):
             mu *= (pace if k == "PTS" else 1.0) * f
             sd = math.sqrt(sum((v - s) ** 2 for v in vals) / max(1, len(vals) - 1)) if len(vals) > 1 else max(1.0, s ** 0.5)
             sd = math.sqrt(max(sd, math.sqrt(max(mu, .5)) * .9) ** 2 + ((mu / max(mn5, 8)) * 4.0) ** 2)
-            st[k] = {"mu": mu, "sd": sd, "season": s, "L5": l5, "opp": f}
+            st[k] = {"mu": mu, "sd": sd, "season": s, "L5": l5, "opp": f, "last": vals[-10:][::-1]}
         pra = {kk: st["PTS"][kk] + st["REB"][kk] + st["AST"][kk] for kk in ("mu", "season", "L5")}
         pra["sd"] = math.sqrt(st["PTS"]["sd"] ** 2 + st["REB"]["sd"] ** 2 + st["AST"]["sd"] ** 2)
         pra["opp"] = 1.0
+        pra["last"] = [a + b + c for a, b, c in zip(st["PTS"]["last"], st["REB"]["last"], st["AST"]["last"])]
         st["PRA"] = pra
         out.append({"id": pid, "name": d["name"], "pos": d["pos"], "min": mn5, "gp": len(rows), "st": st})
     return sorted(out, key=lambda p: -p["st"]["PTS"]["mu"])
