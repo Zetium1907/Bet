@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v33"
-REQUIRED = {"espn": "v25", "soccer": "v32", "nba": "v31", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v27"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v35"
+REQUIRED = {"espn": "v35", "soccer": "v32", "nba": "v35", "coupons": "v32", "results": "v32", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -51,6 +51,7 @@ import ledger  # noqa: E402
 import euroleague as elg  # noqa: E402
 import backtest  # noqa: E402
 import nbaml  # noqa: E402
+import matchup  # noqa: E402
 import extra  # noqa: E402
 from espn import SOCCER, TZ, DataError  # noqa: E402
 st.markdown("""<style>
@@ -155,6 +156,11 @@ margin:22px 0 2px;border-bottom:1px solid var(--line)}
 .gauge .f{height:100%;border-radius:999px;background:linear-gradient(90deg,#2ee27a,#22c55e)}.gauge .f.r{background:linear-gradient(90deg,#f87171,#ef4444)}
 .gauge .mk{position:absolute;top:-5px;bottom:-5px;width:3px;background:var(--yel);border-radius:2px}
 .gl{display:flex;justify-content:space-between;font-size:.74rem;opacity:.85}
+.mx{display:grid;grid-template-columns:1.35fr repeat(4,1fr);gap:4px;margin:8px 0 4px;font-size:.76rem;align-items:center}
+.mx .h{opacity:.7;text-align:center;font-weight:700}.mx .r{font-weight:700}
+.mx .c{text-align:center;border-radius:8px;padding:4px 0;font-weight:800;background:rgba(255,255,255,.05)}
+.mx .c.g{background:rgba(46,226,122,.22);color:var(--grn)!important}.mx .c.r{background:rgba(239,68,68,.2);color:#fca5a5!important}
+.mx .c.x{opacity:.35;font-weight:600}
 button[data-variant="segmented_control"]{border-radius:12px!important;margin:2px!important;border:1px solid var(--line)!important;
 background:rgba(15,42,92,.75)!important}
 button[data-variant="segmented_control"][aria-checked="true"],button[data-variant="segmented_control"][aria-pressed="true"]{background:var(--yel)!important;border-color:var(--yel)!important;
@@ -206,7 +212,8 @@ with st.sidebar:
         odds_key = ss.mk
         if ss.mk != ss.get("mk_saved", ""):
             try:
-                okk = ledger.Ledger(secret("GITHUB_TOKEN")).save_file("ayarlar.json", {"odds_key": ss.mk})
+                L_ = ledger.Ledger(secret("GITHUB_TOKEN"))
+                okk = L_.save_file("ayarlar.json", {**(L_.load_file("ayarlar.json", {}) or {}), "odds_key": ss.mk})
             except Exception:
                 okk = False
             if okk:
@@ -1106,6 +1113,9 @@ def c_nba_analysis(ev, mw, key, nonce):
         defense = c_nba_defense(T["home"]["id"], T["away"]["id"])
     except Exception:
         defense = {}
+    mx = matchup.saved() if ss.get("bt_on", True) else None
+    if mx and any(P.get("alpha") for P in (mx.get("params") or {}).values()):
+        defense = {**defense, "_mx": mx}
     ml = nbaml.predict if (ss.get("bt_on", True) and nbaml.saved()) else None
     props = nba.player_props(g, profiles, lines, defense, ml)
     espn.record_odds(ev["id"], books)
@@ -1517,10 +1527,66 @@ SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
              "surpriz": "Sürpriz sistem: iki yarı da 1.5 üst / iki takım da iki yarıda gol"}
 
 
+def mx_panel(d, mx):
+    """🛡️ Rol bazlı rakip zaafları (test edilmiş model)."""
+    g = d["g"]
+    P = mx.get("params") or {}
+    cols = ("PTS", "REB", "AST", "3PM")
+    with st.expander("🛡️ Rakip zaafları (oyuncu rolüne göre · test edilmiş)", expanded=False):
+        for side in ("home", "away"):
+            tm, other = g[side], g["away" if side == "home" else "home"]
+            tab = (mx.get("tables") or {}).get(tm.get("abbr"))
+            if not tab:
+                continue
+            cells = "<div></div>" + "".join(f"<div class='h'>{matchup.SN[k].capitalize()}</div>" for k in cols)
+            for r in matchup.ROLES:
+                cells += f"<div class='r'>{matchup.RSHORT[r]}</div>"
+                for k in cols:
+                    al = P.get(k, {}).get("alpha", 0)
+                    if not al:
+                        cells += "<div class='c x'>—</div>"
+                        continue
+                    v = tab[r][k] ** al - 1
+                    cls = "g" if v >= 0.03 else ("r" if v <= -0.03 else "")
+                    cells += f"<div class='c {cls}'>{v * 100:+.0f}%</div>"
+            opp_side = "away" if side == "home" else "home"
+            prof = d["profiles"].get(opp_side) or []
+            hits = []
+            for p in nba.rotation(prof):
+                if nba.is_out(p):
+                    continue
+                for k in cols:
+                    f, _ = matchup.factor(mx, p, k, tm.get("abbr"))
+                    if abs(f - 1) >= 0.04 and (p.get(k) or {}).get("season", 0) >= (0.8 if k == "3PM" else 2):
+                        hits.append((abs(f - 1), f, p, k))
+            hits.sort(key=lambda x: -x[0])
+            seen_ = set()
+            hits = [h for h in hits if not (h[2]["id"] in seen_ or seen_.add(h[2]["id"]))]  # oyuncu başına en güçlü etki
+            roles = mx.get("roles") or {}
+            pills = "".join(f"<span class='pill {'g' if f > 1 else 'r'}'>{html.escape(p['name'])} "
+                            f"({matchup.RSHORT.get(roles.get(str(p['id'])) or matchup.role_of(p.get('pos'), p.get('rows')), '')}) "
+                            f"{matchup.SN[k]} {(f - 1) * 100:+.0f}%</span>" for _, f, p, k in hits[:6])
+            st.markdown(f"<div class='cp'><div class='t'><b>🛡️ {html.escape(tm.get('name') or '')} savunması</b>"
+                        f"<i>~{tab.get('n', 0)} maç</i></div>"
+                        f"<div class='ds'>Rakip oyunculara yedirdiği, ligdeki aynı rolün ortalamasına göre. Yeşil = zaaf "
+                        f"({html.escape(other.get('abbr') or '')} oyuncuları için üst fırsatı).</div>"
+                        f"<div class='mx'>{cells}</div>"
+                        + (f"<div class='ds' style='margin-top:6px'>Bu maçta en çok etkilenecek {html.escape(other.get('abbr') or '')} oyuncuları:</div>"
+                           f"<div class='pills'>{pills}</div>" if pills else "") + "</div>", unsafe_allow_html=True)
+        gains = [f"{matchup.SN[k]} %{P[k]['gain']:.1f}" for k in ("PTS", "REB", "AST", "3PM", "PRA") if P.get(k, {}).get("use")]
+        st.caption("Roller: oyun kurucu (36 dk'da 6+ asist), şutör/kanat, forvet, uzun (pivot ya da 36 dk'da 10+ ribaund). "
+                   "Yakın maçlar daha ağır, az veri ortalamaya çekilir. Etki gücü sezon verisiyle test edilip seçildi"
+                   + (f"; tahmin hatasını azalttığı istatistikler: {', '.join(gains)}." if gains else ".")
+                   + " '—' = testte fayda görülmedi, kullanılmıyor. Rakipte aynı roldeki düzenli oyuncu eksikse ve rakip art arda "
+                   "ikinci maçındaysa (testte işe yaradıysa) o da eklenir.")
+
+
 def defense_panel(d):
     """🛡️ Rakip zaafları: her takımın savunmasının pozisyonlara göre yedirdikleri ve bundan en çok etkilenen oyuncular."""
     dv = d.get("defense") or {}
     g = d["g"]
+    if dv.get("_mx"):
+        return mx_panel(d, dv["_mx"])
     if not dv:
         return
     with st.expander("🛡️ Rakip zaafları (pozisyona göre savunma)", expanded=False):
@@ -2086,7 +2152,12 @@ def nba_test_box():
         c[1].caption(f"Son test: {datetime.fromtimestamp(s['t'], TZ):%d.%m %H:%M} · {s['players']} oyuncu")
     if run:
         bar = st.progress(0.0, "Oyuncu kayıtları indiriliyor…")
-        s = nbaml.run(progress=lambda f, t: bar.progress(min(1.0, f), t))
+        lg_ = nbaml.collect_league(progress=lambda f, t: bar.progress(min(0.5, f), t))
+        s = nbaml.run(progress=lambda f, t: bar.progress(min(0.75, 0.5 + f * 0.25), t), players=lg_["players"])
+        try:
+            matchup.run(lg_, progress=lambda f, t: bar.progress(min(1.0, 0.75 + f * 0.25), t))
+        except Exception as e_:
+            st.warning(f"Rakip zaafı testi yapılamadı: {e_}")
         bar.empty()
         st.cache_data.clear()
     if not s:
@@ -2109,6 +2180,24 @@ def nba_test_box():
                 + "".join(cards) + "</div></div>", unsafe_allow_html=True)
     st.caption("Yeşil olanlarda oyuncu tahmininin temeli XGBoost'tan gelir (ev/deplasman, dinlenme ve süre eğilimi onun içinde); "
                "tempo, eksik takım arkadaşı, fark açılma riski ve rakip zaafı yine üstüne eklenir. Maç sayfasında notlarda 🤖 görünür.")
+    mx = matchup.saved()
+    if mx and not mx.get("error"):
+        pills = []
+        for k in ("PTS", "REB", "AST", "3PM", "PRA"):
+            r = (mx.get("params") or {}).get(k)
+            if not r:
+                continue
+            if r["use"]:
+                ex = [f"güç {r['alpha']:g}"] + ([f"eksik savunmacı +%{r['beta'] * 100:.0f}"] if r["beta"] else []) + \
+                     ([f"rakip B2B +%{r['gamma'] * 100:.1f}"] if r["gamma"] else [])
+                pills.append(f"<span class='pill g'>{SN[k]}: hata −%{r['gain']:.1f} ({', '.join(ex)})</span>")
+            else:
+                pills.append(f"<span class='pill'>{SN[k]}: fayda yok, kullanılmıyor</span>")
+        st.markdown("<div class='cp'><div class='t'><b>🛡️ Rakip zaafı testi</b><i>rol bazlı · son %30 maç</i></div><div class='pills'>"
+                    + "".join(pills) + "</div></div>", unsafe_allow_html=True)
+        st.caption("Her maç için yalnız o maçtan önceki veriyle rakibin o roldeki oyunculara yedirdiği hesaplandı ve tahmin buna göre "
+                   "düzeltildi. Etki gücü sezonun ilk %70'inde seçildi, son %30'da zaafsız tahminle karşılaştırıldı. Yeşil olanlar maç "
+                   "sayfasındaki oyuncu tahminlerinde kullanılır; diğerlerinde rakip zaafı hesaba katılmaz.")
 
 
 def xgb_pill(r):
@@ -2122,6 +2211,7 @@ def xgb_pill(r):
     if ou and ou["mode"] != "cur":
         txt += f" · 2.5 Ü/A: {XMODE[ou['mode']]}"
     return f"<span class='pill {'g' if gain > 0 else ''}'>{html.escape(txt)}</span>"
+
 
 
 @guard
