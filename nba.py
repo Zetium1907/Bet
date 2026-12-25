@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v31"
+__version__ = "v35"
 
 import math
 import statistics as stx
@@ -488,7 +488,11 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                     lost_share = lost[k] / tot[k]
                 boost = 1 + min(0.2, 0.6 * lost_share * min(1.2, pl["MIN"] / 30))
                 opp = "away" if side == "home" else "home"
-                mf, mnotes = matchup_factor(pl, k, (defense or {}).get(opp), profiles.get(opp))
+                if (defense or {}).get("_mx"):  # 🛡️ test edilmiş rol bazlı rakip zaafı modeli
+                    import matchup
+                    mf, mnotes = matchup.factor(defense["_mx"], pl, k, game[opp].get("abbr"), profiles.get(opp), is_out)
+                else:
+                    mf, mnotes = matchup_factor(pl, k, (defense or {}).get(opp), profiles.get(opp))
                 if k in xp:
                     mu = xp[k][0] * e * boost * blow * mf
                     mnotes = mnotes + [f"🤖 {'XGBoost' if xp[k][1] == 'xgb' else 'XGBoost+formül'} {xp[k][0]:.1f}"]
