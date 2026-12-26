@@ -1,7 +1,7 @@
 """Futbol: maç önü model (Poisson + faktörler + piyasa) ve canlı uyarı motoru."""
 from __future__ import annotations
 
-__version__ = "v32"
+__version__ = "v36"
 
 import math
 import re
@@ -1197,7 +1197,12 @@ def live_analyze(s, hist, pre_lam=None, live_books=None):
 
 # ============================================================ takım istatistikleri
 TSTAT = {"total": "şut", "on": "isabetli şut", "saves": "kaleci kurtarışı", "corners": "korner", "cards": "kart"}
-_BOX = {"totalShots": "total", "shotsOnTarget": "on", "saves": "saves", "wonCorners": "corners", "yellowCards": "yc", "redCards": "rc"}
+_BOX = {"totalShots": "total", "shotsOnTarget": "on", "saves": "saves", "wonCorners": "corners", "yellowCards": "yc", "redCards": "rc",
+        "foulsCommitted": "fouls", "possessionPct": "poss", "totalCrosses": "crosses", "totalLongBalls": "longb", "totalPasses": "passes",
+        "interceptions": "inter", "totalTackles": "tack"}
+STAT_NAME = {**TSTAT, "fouls": "faul"}
+MAX_P = 1.02 / 1.40   # asgari oran 1.40'ın altına düşen (neredeyse kesin) seçimler önerilmez
+MIN_P = 0.40
 
 
 def box_stats(summary):
@@ -1236,9 +1241,9 @@ def team_profile(past, tid):
     return {"n": n, "for": {k: v / n for k, v in f.items()}, "against": {k: v / n for k, v in a.items()}, "gf": goals / n}
 
 
-MIN_LINE_TEAM = {"total": 7.5, "on": 2.5, "saves": 2.5, "corners": 3.5, "cards": 1.5}
-MIN_LINE_MATCH = {"total": 18.5, "on": 5.5, "saves": 4.5, "corners": 7.5, "cards": 2.5}
-PHI = {"total": 1.6, "on": 1.4, "saves": 1.3, "corners": 1.6, "cards": 1.4}
+MIN_LINE_TEAM = {"total": 7.5, "on": 2.5, "saves": 2.5, "corners": 3.5, "cards": 1.5, "fouls": 8.5}
+MIN_LINE_MATCH = {"total": 18.5, "on": 5.5, "saves": 4.5, "corners": 7.5, "cards": 2.5, "fouls": 18.5}
+PHI = {"total": 1.6, "on": 1.4, "saves": 1.3, "corners": 1.6, "cards": 1.4, "fouls": 1.5}
 
 
 def nb_over(mean, line, phi):
@@ -1255,6 +1260,87 @@ def nb_over(mean, line, phi):
         pm *= (i + r - 1) / i * (1 - p)
         cdf += pm
     return max(0.0, 1 - cdf)
+
+
+def stat_markets(exp, hname, aname, phi=None):
+    """Beklentilerden yalnız ÜST seçimleri; asgari oranı 1.40'ın altına düşen (çok kesin) ve piyango (<%40) çizgiler elenir."""
+    phi = {**PHI, **(phi or {})}
+    sel = []
+
+    def lines(mean, ph_):
+        sd = math.sqrt(ph_ * mean)
+        return sorted({max(0.5, math.floor(mean - 1.5 * sd) + 0.5), max(0.5, math.floor(mean - sd) + 0.5), max(0.5, math.floor(mean) - 0.5),
+                       math.floor(mean) + 0.5, math.floor(mean + sd) + 0.5})
+
+    for side, nm in (("home", hname), ("away", aname)):
+        for k in STAT_NAME:
+            m = (exp.get(side) or {}).get(k)
+            if m is None:
+                continue
+            for ln in lines(m, phi[k]):
+                if ln < MIN_LINE_TEAM[k]:
+                    continue
+                po = nb_over(m, ln, phi[k])
+                sel.append({"Bahis": f"{'Ev' if side == 'home' else 'Dep'} {nm} {STAT_NAME[k]} {ln:g} Üst", "p": po,
+                            "kod": ("TS", side, k, "Ü", ln), "kat": k})
+    for k in STAT_NAME:
+        if (exp.get("home") or {}).get(k) is None or (exp.get("away") or {}).get(k) is None:
+            continue
+        m = exp["home"][k] + exp["away"][k]
+        for ln in lines(m, phi[k]):
+            if ln < MIN_LINE_MATCH[k]:
+                continue
+            po = nb_over(m, ln, phi[k] * 1.05)
+            sel.append({"Bahis": f"Maç toplam {STAT_NAME[k]} {ln:g} Üst", "p": po, "kod": ("MS", k, "Ü", ln), "kat": k})
+    return [x for x in sel if MIN_P <= x["p"] <= MAX_P]
+
+
+TRIO = ((2.5, "gol"), (8.5, "korner"), (2.5, "kart"))
+TRIO_RHO = {"gc": 0.05, "gk": 0.05, "ck": 0.03}   # varsayılan (lig verisi yoksa)
+
+
+def trio_corr(scan, shrink=0.5):
+    """Lig maçlarında toplam gol, korner ve kart arasındaki sıra korelasyonu (yarıya çekilir: takım etkisi marjinallerde zaten var)."""
+    import numpy as np
+    g, c, k = [], [], []
+    for r in scan or []:
+        bx = r.get("box") or {}
+        if "home" in bx and "away" in bx and r.get("hg") is not None:
+            g.append(r["hg"] + r["ag"])
+            c.append(bx["home"].get("corners", 0) + bx["away"].get("corners", 0))
+            k.append(bx["home"].get("cards", 0) + bx["away"].get("cards", 0))
+    if len(g) < 60:
+        return dict(TRIO_RHO)
+
+    def sp(a, b):
+        ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+        return float(np.corrcoef(ra, rb)[0, 1]) * shrink
+    return {"gc": sp(g, c), "gk": sp(g, k), "ck": sp(c, k)}
+
+
+def trio(p_goal, exp, phi=None, rho=None, lines=(8.5, 2.5), n=40000):
+    """3+ gol · 9+ korner · 3+ kart: tek tek, ikili ve üçlü birlikte gelme olasılığı (Gauss kopula, lig korelasyonu)."""
+    import numpy as np
+    from statistics import NormalDist
+    phi = {**PHI, **(phi or {})}
+    rho = rho or TRIO_RHO
+    if not exp or p_goal is None:
+        return None
+    mc = exp["home"].get("corners", 0) + exp["away"].get("corners", 0)
+    mk = exp["home"].get("cards", 0) + exp["away"].get("cards", 0)
+    p = [p_goal, nb_over(mc, lines[0], phi["corners"] * 1.05), nb_over(mk, lines[1], phi["cards"] * 1.05)]
+    C = np.array([[1, rho["gc"], rho["gk"]], [rho["gc"], 1, rho["ck"]], [rho["gk"], rho["ck"], 1]])
+    try:
+        L = np.linalg.cholesky(C)
+    except np.linalg.LinAlgError:
+        L = np.eye(3)
+    z = np.random.default_rng(7).standard_normal((n, 3)) @ L.T
+    th = [NormalDist().inv_cdf(1 - min(max(q, 1e-4), 1 - 1e-4)) for q in p]
+    hit = z > np.array(th)
+    out = {"p": p, "mc": mc, "mk": mk, "gc": float((hit[:, 0] & hit[:, 1]).mean()), "gk": float((hit[:, 0] & hit[:, 2]).mean()),
+           "ck": float((hit[:, 1] & hit[:, 2]).mean()), "all": float(hit.all(axis=1).mean()), "rho": rho}
+    out["indep"] = p[0] * p[1] * p[2]
+    return out
 
 
 def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
@@ -1274,34 +1360,7 @@ def team_stat_markets(lam, ph, pa, hname, aname, card_k=1.0):
         exp["home"][k], exp["away"][k] = eh, ea
     exp["home"]["saves"] = max(0.3, exp["away"]["on"] - 0.9 * lam[1])
     exp["away"]["saves"] = max(0.3, exp["home"]["on"] - 0.9 * lam[0])
-    sel = []
-
-    def lines(mean, phi):
-        out = []
-        for ln in sorted({max(0.5, math.floor(mean - math.sqrt(phi * mean)) + 0.5), max(0.5, math.floor(mean) - 0.5),
-                          math.floor(mean) + 0.5, math.floor(mean + math.sqrt(phi * mean)) + 0.5}):
-            out.append(ln)
-        return out
-
-    for side, nm in (("home", hname), ("away", aname)):
-        for k in TSTAT:
-            m = exp[side][k]
-            for ln in lines(m, PHI[k]):
-                po = nb_over(m, ln, PHI[k])
-                sel.append({"Bahis": f"{'Ev' if side == 'home' else 'Dep'} {nm} {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("TS", side, k, "Ü", ln), "kat": k})
-                sel.append({"Bahis": f"{'Ev' if side == 'home' else 'Dep'} {nm} {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("TS", side, k, "A", ln), "kat": k})
-    for k in TSTAT:
-        m = exp["home"][k] + exp["away"][k]
-        for ln in lines(m, PHI[k]):
-            po = nb_over(m, ln, PHI[k] * 1.05)
-            sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Üst", "p": po, "kod": ("MS", k, "Ü", ln), "kat": k})
-            sel.append({"Bahis": f"Maç toplam {TSTAT[k]} {ln:g} Alt", "p": 1 - po, "kod": ("MS", k, "A", ln), "kat": k})
-    def ok(s):  # "1 isabetli şut olur" gibi neredeyse kesin, değersiz çizgiler elenir
-        k = s["kod"]
-        ln, kat = k[-1], s["kat"]
-        floor = (MIN_LINE_MATCH if k[0] == "MS" else MIN_LINE_TEAM)[kat]
-        return ln >= floor and 0.05 < s["p"] < 0.95
-    return exp, [s for s in sel if ok(s)]
+    return exp, stat_markets(exp, hname, aname)
 
 
 
@@ -1416,7 +1475,7 @@ def player_shot_props(lu_side, past, tid, roster, team_lam, kS=1.0, kG=1.0, abse
     return out
 
 
-def fprop_picks(players, side, lo=0.52, hi=0.76):
+def fprop_picks(players, side, lo=0.52, hi=MAX_P):
     """Önerilebilir 'üst' seçimleri: ne neredeyse kesin (düşük oran) ne de piyango. Oyuncu başına en iyi bir seçim."""
     out = []
     for pl in players or []:
