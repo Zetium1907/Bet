@@ -4,8 +4,9 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v36"
+__version__ = "v37"
 
+import html
 import json
 import math
 import re
@@ -22,6 +23,8 @@ from espn import CACHE, SITE, TZ, DataError, get, norm, pmap
 UNDERSTAT = {"eng.1": "EPL", "esp.1": "La_liga", "ita.1": "Serie_A", "ger.1": "Bundesliga", "fra.1": "Ligue_1"}
 TM = {"eng.1": ("premier-league", "GB1"), "esp.1": ("laliga", "ES1"), "ita.1": ("serie-a", "IT1"), "ger.1": ("bundesliga", "L1"),
       "fra.1": ("ligue-1", "FR1"), "tur.1": ("super-lig", "TR1"), "ned.1": ("eredivisie", "NL1")}
+TM_CUPS = {"uefa.champions": ("uefa-champions-league", "CL"), "uefa.europa": ("europa-league", "EL"),
+           "uefa.europa.conf": ("uefa-conference-league", "UCOL")}
 ALIAS = {"internazionale": "inter", "rasenballsport": "rb", "stade rennais": "rennes", "koln": "cologne", "fc koln": "cologne",
          "monchengladbach": "gladbach", "m gladbach": "gladbach", "wolverhampton wanderers": "wolverhampton",
          "paris saint germain": "psg", "paris sg": "psg", "olympique lyonnais": "lyon", "olympique marseille": "marseille",
@@ -179,7 +182,15 @@ def understat(lg):
         r = requests.get(f"https://understat.com/getLeagueData/{slug}/{season}", timeout=15,
                          headers={**espn.UA, "X-Requested-With": "XMLHttpRequest", "Referer": f"https://understat.com/league/{slug}/{season}"})
         r.raise_for_status()
-        d = r.json()
+        try:
+            d = r.json()
+        except ValueError:  # Understat yapısını değiştirdiyse: sayfadaki gömülü veri
+            pg = requests.get(f"https://understat.com/league/{slug}/{season}", timeout=15, headers=espn.UA).text
+            m_ = re.search(r"datesData\s*=\s*JSON\.parse\('(.*?)'\)", pg)
+            if not m_:
+                raise
+            import codecs
+            d = {"dates": json.loads(codecs.decode(m_.group(1), "unicode_escape"))}
         dates = [m for m in d.get("dates") or [] if m.get("isResult")]
         p.write_text(json.dumps({"t": time.time(), "d": dates}))
         _STATUS["xG (Understat)"] = "tamam"
@@ -233,12 +244,23 @@ def league_scan(lg):
         return c["d"]
     start = date(_season_start(), 7, 1)
     today = datetime.now(TZ).date()
-    try:
-        sb = get(f"{SITE}/soccer/{lg}/scoreboard", {"dates": f"{start:%Y%m%d}-{today:%Y%m%d}", "limit": 1000}, ttl=6 * 3600) or {}
-    except DataError:
+    # ESPN uzun tarih aralığında hata verebiliyor: sezon 2 haftalık parçalarla çekilir (eski parçalar uzun süre önbellekte)
+    evs, fails, d0 = {}, 0, start
+    while d0 <= today:
+        d1 = min(d0 + timedelta(days=13), today)
+        try:
+            sb = get(f"{SITE}/soccer/{lg}/scoreboard", {"dates": f"{d0:%Y%m%d}-{d1:%Y%m%d}", "limit": 300},
+                     ttl=(30 * 86400 if (today - d1).days > 3 else 3 * 3600)) or {}
+            for e in sb.get("events") or []:
+                if ((e.get("status") or {}).get("type") or {}).get("state") == "post":
+                    evs[e["id"]] = e
+        except DataError:
+            fails += 1
+        d0 = d1 + timedelta(days=1)
+    evs = list(evs.values())
+    if not evs:
         _STATUS["Sezon verisi"] = "alınamadı"
         return c["d"] if c else None
-    evs = [e for e in sb.get("events") or [] if ((e.get("status") or {}).get("type") or {}).get("state") == "post"]
 
     def one(e):
         try:
@@ -449,20 +471,36 @@ def _ref_lookup(lg, ref):
     return None, None, tab, None
 
 
-def referee_info(lg, summary, name=None):
-    """Hakem: ESPN'de yazıyorsa oradan, yoksa kullanıcının seçtiği isim. Kart eğilimi lig (ya da diğer lig) verisinden."""
-    ref = name or _referee(summary)
+def referee_info(lg, summary, name=None, teams=None):
+    """Hakem: ESPN → (yoksa) Transfermarkt ataması → (yoksa) kullanıcının seçtiği isim.
+    Kart eğilimi: lig verisi (ya da diğer liglerdeki maçları); hiç yoksa Transfermarkt sezon istatistiği."""
+    ref, origin, tmr = name, "elle seçildi" if name else None, None
+    if not ref:
+        ref = _referee(summary)
+        origin = "ESPN" if ref else None
+    if not ref and teams:
+        tmr = tm_referee(lg, teams[0], teams[1])
+        if tmr:
+            ref, origin = tmr["name"], "Transfermarkt"
     if not ref:
         return None
     key, r, tab, src = _ref_lookup(lg, ref)
     if not r:
-        return {"name": ref, "n": 0, "lg_cards": (tab or {}).get("lg_cards"), "manual": bool(name)}
+        st_ = tm_referee_stats(tmr or (tm_referee(lg, *teams) if teams else None) or {})
+        lgc = (tab or {}).get("lg_cards") or 4.2
+        if st_:
+            n, avg = st_["n"], st_["cards"]
+            w = n / (n + 4)
+            k = max(0.75, min(1.35, (w * avg + (1 - w) * lgc) / lgc))
+            return {"name": ref, "n": n, "cards": avg, "fouls": None, "home_share": None, "lg_cards": lgc, "k": k,
+                    "src": "tm", "manual": bool(name), "origin": origin}
+        return {"name": ref, "n": 0, "lg_cards": lgc, "manual": bool(name), "origin": origin}
     n = r["n"]
     avg = r["cards"] / n
     w = n / (n + 4)
     k = max(0.75, min(1.35, (w * avg + (1 - w) * tab["lg_cards"]) / tab["lg_cards"]))
     return {"name": key, "n": n, "cards": avg, "fouls": r["fouls"] / n, "home_share": r["home_c"] / max(1, r["cards"]),
-            "lg_cards": tab["lg_cards"], "k": k, "src": src if src != lg else None, "manual": bool(name)}
+            "lg_cards": tab["lg_cards"], "k": k, "src": src if src != lg else None, "manual": bool(name), "origin": origin}
 
 
 def referee_list(lg):
@@ -474,6 +512,139 @@ def referee_list(lg):
             if r["n"] >= 2 and nm not in out:
                 out[nm] = {"n": r["n"], "cards": r["cards"] / r["n"], "lg": l_}
     return dict(sorted(out.items(), key=lambda kv: (kv[1]["lg"] != lg, -kv[1]["n"])))
+
+
+# ======================================================== hakem ataması (Transfermarkt)
+_TM_REF_RE = re.compile(r'href="([^"]*/profil/schiedsrichter/(\d+))"[^>]*>\s*([^<]+?)\s*<')
+_TM_MATCH_RE = re.compile(r'spielbericht/index/spielbericht/(\d+)')
+_TM_CLUB_TAG = re.compile(r'<a\b([^>]*?/(?:spielplan|startseite)/verein/\d+[^>]*)>([^<]*)<')
+
+
+class _ClubRe:
+    """Kulüp bağlantıları: title özniteliği (sırası fark etmez), yoksa bağlantı metni."""
+    @staticmethod
+    def findall(s):
+        out = []
+        for m in _TM_CLUB_TAG.finditer(s):
+            t = re.search(r'title="([^"]+)"', m.group(1))
+            name = html.unescape((t.group(1) if t else m.group(2)) or "").strip()
+            if name:
+                out.append(name)
+        return out
+
+
+_TM_CLUB_RE = _ClubRe()
+
+
+def _tm_pages(lg):
+    """Ligin maç listesi sayfaları (güncel hafta ± 1, kupalarda tüm fikstür)."""
+    if lg in TM:
+        slug, code = TM[lg]
+        base = f"https://www.transfermarkt.com/{slug}/spieltag/wettbewerb/{code}"
+        first = _tm_get(base)
+        pages = [first]
+        m = re.search(r'<option[^>]*selected="selected"[^>]*value="(\d+)"', first) or re.search(r'value="(\d+)"[^>]*selected', first)
+        if m:
+            n = int(m.group(1))
+            for k in (n + 1, n - 1):
+                if k >= 1:
+                    try:
+                        pages.append(_tm_get(f"{base}/saison_id/{_season_start()}/spieltag/{k}"))
+                    except Exception:
+                        pass
+        return pages
+    if lg in TM_CUPS:
+        slug, code = TM_CUPS[lg]
+        return [_tm_get(f"https://www.transfermarkt.com/{slug}/gesamtspielplan/wettbewerb/{code}/saison_id/{_season_start()}")]
+    return []
+
+
+def _tm_matches(pages):
+    """Sayfalardaki maçlar: [(maç_id, ev, dep)] — TM düzeninde ev sahibi skor bağlantısından önce, deplasman sonra gelir."""
+    out, seen = [], set()
+    for html_ in pages:
+        links = list(_TM_MATCH_RE.finditer(html_))
+        for i, m in enumerate(links):
+            mid = m.group(1)
+            if mid in seen:
+                continue
+            prev_end = links[i - 1].end() if i else 0
+            nxt = links[i + 1].start() if i + 1 < len(links) else len(html_)
+            before = _TM_CLUB_RE.findall(html_[max(prev_end, m.start() - 6000):m.start()])
+            after = _TM_CLUB_RE.findall(html_[m.end():min(nxt, m.end() + 6000)])
+            if before and after:
+                seen.add(mid)
+                out.append((mid, before[-1], after[0]))
+    return out
+
+
+@once
+def tm_match_list(lg):
+    """Ligin Transfermarkt maç listesi (30 dk bellekte)."""
+    try:
+        return _tm_matches(_tm_pages(lg))
+    except Exception as e_:
+        _STATUS["Hakem (Transfermarkt)"] = f"liste alınamadı ({type(e_).__name__})"
+        return None
+
+
+def tm_referee(lg, home, away):
+    """Maçın hakemi Transfermarkt'tan (atandıysa). → {'name','id'} ya da None. 3 saat önbellek."""
+    if lg not in TM and lg not in TM_CUPS:
+        return None
+    key = norm(f"{home}-{away}")
+    p = CACHE / f"tmref_{lg}.json"
+    c = espn._read(p) or {"t": 0, "d": {}}
+    hit = c["d"].get(key)
+    if hit and time.time() - hit.get("t", 0) < 3 * 3600:
+        return hit.get("ref")
+    try:
+        ms = tm_match_list(lg) or []
+        mid = None
+        for i_, h_, a_ in ms:
+            if best_match(home, [h_]) and best_match(away, [a_]):
+                mid = i_
+                break
+        if not mid:
+            _STATUS["Hakem (Transfermarkt)"] = "maç bulunamadı"
+            return None
+        rep = _tm_get(f"https://www.transfermarkt.com/spielbericht/index/spielbericht/{mid}")
+        m = _TM_REF_RE.search(rep)
+        ref = {"name": html.unescape(m.group(3)).strip(), "id": m.group(2), "url": m.group(1), "mid": mid} if m else None
+        _STATUS["Hakem (Transfermarkt)"] = "bulundu" if ref else "henüz atanmadı"
+    except Exception as e_:
+        _STATUS["Hakem (Transfermarkt)"] = f"alınamadı ({type(e_).__name__})"
+        return None
+    c["d"][key] = {"t": time.time(), "ref": ref}
+    c["t"] = time.time()
+    try:
+        p.write_text(json.dumps(c))
+    except Exception:
+        pass
+    return ref
+
+
+def tm_referee_stats(ref):
+    """Hakemin bu sezonki tüm maçları (Transfermarkt profil sayfası 'toplam' satırı): maç, sarı, ikinci sarı, kırmızı."""
+    if not ref or not ref.get("url"):
+        return None
+    p = CACHE / f"tmrefst_{ref['id']}.json"
+    c = espn._read(p)
+    if c and time.time() - c["t"] < 24 * 3600:
+        return c["d"]
+    try:
+        url = ref["url"] if ref["url"].startswith("http") else f"https://www.transfermarkt.com{ref['url']}"
+        h = _tm_get(url)
+        foot = re.search(r"<tfoot>(.*?)</tfoot>", h, re.S)
+        nums = [int(x) for x in re.findall(r">\s*(\d+)\s*<", foot.group(1))] if foot else []
+        if len(nums) < 4 or nums[0] == 0:
+            return None
+        d = {"n": nums[0], "yc": nums[1], "y2": nums[2], "rc": nums[3]}
+        d["cards"] = (d["yc"] + d["y2"] + d["rc"]) / d["n"]
+        p.write_text(json.dumps({"t": time.time(), "d": d}))
+        return d
+    except Exception:
+        return None
 
 
 # ======================================================== sakat / cezalı
