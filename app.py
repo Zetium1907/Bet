@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v36"
-REQUIRED = {"espn": "v35", "soccer": "v36", "nba": "v35", "coupons": "v36", "results": "v36", "extra": "v36", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35", "styles": "v36"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v37"
+REQUIRED = {"espn": "v35", "soccer": "v36", "nba": "v35", "coupons": "v36", "results": "v36", "extra": "v37", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35", "styles": "v36"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -567,7 +567,7 @@ def soccer_analysis_raw(ev, mw, key, refn=None):
     except Exception:
         absn = None
     try:
-        ref = extra.referee_info(lg, S, refn)
+        ref = extra.referee_info(lg, S, refn, (T["home"]["name"], T["away"]["name"]))
     except Exception:
         ref = {"name": refn, "n": 0, "manual": True} if refn else None
     dc = h1s = rho = None
@@ -862,23 +862,26 @@ def referee_box(a):
     sm = (a.get("style") or {}).get("ref") or {}
     if rf and rf.get("n"):
         mf = sm.get("cards")
-        st.markdown(f"<div class='cp'><div class='t'><b>🟨 Hakem: {html.escape(rf['name'])}</b><i>{'elle seçildi' if rf.get('manual') else 'ESPN'}"
-                    f"{' · ' + html.escape(LG_NAME.get(rf['src'], rf['src'])) + ' verisi' if rf.get('src') else ''}</i></div>"
+        src_ = {"tm": "Transfermarkt sezon verisi"}.get(rf.get("src"), (LG_NAME.get(rf["src"], rf["src"]) + " verisi") if rf.get("src") else "")
+        st.markdown(f"<div class='cp'><div class='t'><b>🟨 Hakem: {html.escape(rf['name'])}</b><i>{html.escape(rf.get('origin') or 'ESPN')}"
+                    f"{' · ' + html.escape(src_) if src_ else ''}</i></div>"
                     f"<div class='pills'><span class='pill'>{rf['n']} maç</span><span class='pill {'r' if rf['cards'] > rf['lg_cards'] else 'g'}'>"
                     f"ort. {rf['cards']:.1f} kart (lig {rf['lg_cards']:.1f})</span>" + (f"<span class='pill'>{rf['fouls']:.0f} faul/maç</span>" if rf.get("fouls") else "")
-                    + f"<span class='pill'>kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>"
+                    + (f"<span class='pill'>kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>" if rf.get("home_share") is not None else "")
                     + (f"<span class='pill g'>takım sertliği ayrılınca hakem etkisi: kart {(mf - 1) * 100:+.0f}%</span>" if mf else "")
                     + "</div></div>", unsafe_allow_html=True)
     elif rf:
         st.caption(f"Hakem {rf['name']}: bu sezon kayıtlı maçı bulunamadı; kart tahmini lig ortalamasıyla yapıldı.")
     else:
-        st.caption("Hakem ESPN'de yazmıyor. Biliyorsanız (Nesine maç detayında genelde yazar) aşağıdan seçin; kart ve faul tahmini buna göre güncellenir.")
+        st.caption("Hakem henüz açıklanmadı: ESPN'de ve Transfermarkt'ta yok (genelde maçtan 1-3 gün önce atanır; atanınca kendiliğinden gelir).")
     try:
         refs = extra.referee_list(a["lg"])
     except Exception:
         refs = {}
     if not refs:
         return
+    if rf and rf.get("origin") in ("ESPN", "Transfermarkt"):
+        return  # hakem otomatik bulundu: elle seçime gerek yok
     eid = str(a["eid"])
     cur = refov().get(eid)
     opts = ["—"] + list(refs)
