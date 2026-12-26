@@ -4,7 +4,7 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v32"
+__version__ = "v36"
 
 import json
 import math
@@ -421,24 +421,59 @@ def h1_share(lg, hid, aid):
     return max(0.35, min(0.55, (team(hid) + team(aid)) / 2)), lg_share
 
 
-def referee_info(lg, summary):
-    ref = _referee(summary)
+def cached_scan(lg):
+    """Lig taraması yalnız sunucuda varsa (internetten çekmeden)."""
+    c = espn._read(CACHE / f"scan_{lg}_{_season_start()}.json")
+    return c["d"] if c else None
+
+
+def _ref_lookup(lg, ref):
+    """Önce bu lig, sonra sunucuda taranmış diğer ligler (hakemler Avrupa kupalarında da görev alır)."""
+    tab = referee_table(lg)
+    if tab:
+        key = ref if ref in tab["refs"] else best_match(ref, list(tab["refs"]))
+        if key and tab["refs"].get(key, {}).get("n"):
+            return key, tab["refs"][key], tab, lg
+    for other in espn.SOCCER:
+        if other == lg or other in espn.CUPS:
+            continue
+        rows = cached_scan(other)
+        if not rows:
+            continue
+        t2 = referee_table(other)
+        if not t2:
+            continue
+        key = ref if ref in t2["refs"] else best_match(ref, list(t2["refs"]))
+        if key and t2["refs"].get(key, {}).get("n", 0) >= 3:
+            return key, t2["refs"][key], t2, other
+    return None, None, tab, None
+
+
+def referee_info(lg, summary, name=None):
+    """Hakem: ESPN'de yazıyorsa oradan, yoksa kullanıcının seçtiği isim. Kart eğilimi lig (ya da diğer lig) verisinden."""
+    ref = name or _referee(summary)
     if not ref:
         return None
-    tab = referee_table(lg)
-    if not tab:
-        return {"name": ref, "n": 0}
-    names = list(tab["refs"])
-    key = ref if ref in tab["refs"] else best_match(ref, names)
-    r = tab["refs"].get(key) if key else None
+    key, r, tab, src = _ref_lookup(lg, ref)
     if not r:
-        return {"name": ref, "n": 0, "lg_cards": tab["lg_cards"]}
+        return {"name": ref, "n": 0, "lg_cards": (tab or {}).get("lg_cards"), "manual": bool(name)}
     n = r["n"]
     avg = r["cards"] / n
     w = n / (n + 4)
     k = max(0.75, min(1.35, (w * avg + (1 - w) * tab["lg_cards"]) / tab["lg_cards"]))
-    return {"name": ref, "n": n, "cards": avg, "fouls": r["fouls"] / n, "home_share": r["home_c"] / max(1, r["cards"]),
-            "lg_cards": tab["lg_cards"], "k": k}
+    return {"name": key, "n": n, "cards": avg, "fouls": r["fouls"] / n, "home_share": r["home_c"] / max(1, r["cards"]),
+            "lg_cards": tab["lg_cards"], "k": k, "src": src if src != lg else None, "manual": bool(name)}
+
+
+def referee_list(lg):
+    """Hakem seçimi için: bu ligin (yoksa taranmış diğer liglerin) hakemleri, maç sayısına göre."""
+    out = {}
+    for l_ in [lg] + [x for x in espn.SOCCER if x != lg and x not in espn.CUPS and cached_scan(x)]:
+        tab = referee_table(l_) if (l_ == lg or cached_scan(l_)) else None
+        for nm, r in ((tab or {}).get("refs") or {}).items():
+            if r["n"] >= 2 and nm not in out:
+                out[nm] = {"n": r["n"], "cards": r["cards"] / r["n"], "lg": l_}
+    return dict(sorted(out.items(), key=lambda kv: (kv[1]["lg"] != lg, -kv[1]["n"])))
 
 
 # ======================================================== sakat / cezalı
