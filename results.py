@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v35"
+__version__ = "v36"
 
 import json
 import math
@@ -129,6 +129,14 @@ def settle(sel, res):
                 return None
             r = _ou(v, ou, line)
             return "iade" if r is None else r
+        if t == "TRIO":  # 3+ gol · 9+ korner · 3+ kart
+            _, lg_, lc, lk = k
+            bx = res.get("box") or {}
+            if "home" not in bx or "away" not in bx:
+                return None
+            c_ = bx["home"].get("corners", 0) + bx["away"].get("corners", 0)
+            kk = bx["home"].get("cards", 0) + bx["away"].get("cards", 0)
+            return (res["gh"] + res["ga"] > lg_) and c_ > lc and kk > lk
         if t == "FP":  # futbol oyuncu: oynamadıysa iade
             _, pid, stat, ou, line = k
             pl = (res.get("players") or {}).get(str(pid))
@@ -263,7 +271,7 @@ def clv(sel, res):
 
 
 PBINS = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
-CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu", "🏀 Olasılık testi"]
+CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ 3-9-3", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu", "🏀 Olasılık testi"]
 
 
 def scorecard(b, R, unit=1.0):
@@ -287,6 +295,8 @@ def scorecard(b, R, unit=1.0):
         single("⚽ Tekli" if x["Spor"] == "⚽" else "🏀 Tekli", x)
     for x in b.get("fprops") or []:
         single("⚽ Oyuncu", x)
+    for x in b.get("trio") or []:
+        single("⚽ 3-9-3", x)
     pb = {}
     for x in b.get("plog") or []:  # 📏 tüm oyuncu tahminleri: söylenen olasılık gerçekte tutuyor mu?
         s = settle(x, R.get(x["mid"]))
