@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v32"
+__version__ = "v36"
 
 import math
 import re
@@ -248,15 +248,17 @@ def system_coupon(pool, mode, n=10):
 
 
 # ------------------------------------------------------------- istatistik kuponları
-STAT_GROUPS = [("Korner kuponu", ("corners",)), ("Kart kuponu", ("cards",)), ("Şut & isabetli şut kuponu", ("total", "on")),
+STAT_GROUPS = [("Korner kuponu", ("corners",)), ("Kart & faul kuponu", ("cards", "fouls")), ("Şut & isabetli şut kuponu", ("total", "on")),
                ("Kaleci kurtarışı kuponu", ("saves",))]
+STAT_MAX_P = 1.02 / 1.40  # asgari oranı 1.40'ın altına düşen seçimler kupona girmez
 
 
 def stat_coupons(pool, n=4, reg=None):
     out = []
     for title, kats in STAT_GROUPS:
         pool = _r(reg, pool)
-        cand = [c for c in pool if c.get("Tür") == "ist" and c.get("kat") in kats and 0.62 <= c["p"] <= 0.85 and c["Oran"] >= 1.25]  # değersiz kesin çizgiler yok
+        cand = [c for c in pool if c.get("Tür") == "ist" and c.get("kat") in kats and 0.55 <= c["p"] <= STAT_MAX_P
+                and c["kod"][-2] in ("Ü", "Üst")]  # değersiz kesin çizgiler yok
         sel = _greedy(cand, lambda c: c["p"] * (0.8 + 0.2 * c["Güven"]) + 0.03 * c["Oran"], n)
         if len(sel) >= 2:
             out.append((title, _combo(sel)))
