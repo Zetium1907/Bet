@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v35"
-REQUIRED = {"espn": "v35", "soccer": "v32", "nba": "v35", "coupons": "v32", "results": "v35", "extra": "v32", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v36"
+REQUIRED = {"espn": "v35", "soccer": "v36", "nba": "v35", "coupons": "v36", "results": "v36", "extra": "v36", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35", "styles": "v36"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -52,6 +52,7 @@ import euroleague as elg  # noqa: E402
 import backtest  # noqa: E402
 import nbaml  # noqa: E402
 import matchup  # noqa: E402
+import styles  # noqa: E402
 import extra  # noqa: E402
 from espn import SOCCER, TZ, DataError  # noqa: E402
 st.markdown("""<style>
@@ -477,8 +478,29 @@ def c_soccer_events(lgs, day):
 
 
 @st.cache_data(ttl=180, show_spinner=False)
-def c_soccer_analysis(ev, mw, key, nonce):
-    return soccer_analysis_raw(ev, mw, key)
+def c_soccer_analysis(ev, mw, key, nonce, refn=None):
+    return soccer_analysis_raw(ev, mw, key, refn)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def c_style(lg):
+    """⚽ Takım oyun tarzı + rakibe göre ayarlı istatistik modeli (tüm sezon)."""
+    obs = styles.observations(extra.league_scan(lg) or [])
+    if len(obs) < 60:
+        return None
+    tids = sorted({o["tm"] for o in obs})
+    return {"model": styles.fit(obs), "prof": {t: styles.style_profile(obs, t) for t in tids}, "norms": styles.league_norms(obs),
+            "rho": soccer.trio_corr(extra.league_scan(lg) or [])}
+
+
+def refov():
+    """Kullanıcının seçtiği hakemler (maç → isim); gizli gist'te saklanır."""
+    if "refov" not in ss:
+        try:
+            ss.refov = book().load_file("hakemler.json", {}) or {}
+        except Exception:
+            ss.refov = {}
+    return ss.refov
 
 
 def _drop_in_squad(lst, S, side):
@@ -494,7 +516,7 @@ def _drop_in_squad(lst, S, side):
     return [x for x in lst if not inside(x["Oyuncu"])]
 
 
-def soccer_analysis_raw(ev, mw, key):
+def soccer_analysis_raw(ev, mw, key, refn=None):
     lg, eid = ev["_lg"], ev["id"]
     S = espn.soccer_summary(lg, eid, ttl=120)
     if not S:
@@ -545,9 +567,9 @@ def soccer_analysis_raw(ev, mw, key):
     except Exception:
         absn = None
     try:
-        ref = extra.referee_info(lg, S)
+        ref = extra.referee_info(lg, S, refn)
     except Exception:
-        ref = None
+        ref = {"name": refn, "n": 0, "manual": True} if refn else None
     dc = h1s = rho = None
     if lg not in espn.CUPS:
         try:
@@ -606,13 +628,39 @@ def soccer_analysis_raw(ev, mw, key):
         for side in ("home", "away"):
             sp = extra.season_profile(lg, res[side]["id"]) if lg not in espn.CUPS else None
             prof[side] = sp or soccer.team_profile(past[side], res[side]["id"])
-        res["tstat_exp"], res["tstat_sel"] = soccer.team_stat_markets(res["lam"], prof["home"], prof["away"],
-                                                                      res["home"]["name"], res["away"]["name"],
-                                                                      (ref or {}).get("k", 1.0) * (1.15 if res.get("derby") else 1.0))
-        res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
+        sty = c_style(lg) if lg not in espn.CUPS else None
+        hid, aid = res["home"]["id"], res["away"]["id"]
+        if sty and min(sty["model"]["n"].get(hid, 0), sty["model"]["n"].get(aid, 0)) >= 4:
+            ev_ = (styles.saved_eval() or {}).get("stats") or {}
+            ph_, pa_ = sty["prof"].get(hid), sty["prof"].get(aid)
+            poss = ((ph_ or {}).get("poss", 50), (pa_ or {}).get("poss", 50))
+            exp_, rinfo = styles.expect(sty["model"], hid, aid, (ref or {}).get("name"), poss, ev_)
+            if res.get("derby"):
+                for s_ in ("home", "away"):
+                    for k_ in ("cards", "fouls"):
+                        if k_ in exp_[s_]:
+                            exp_[s_][k_] *= 1.10
+            phi = {k_: v_["phi"] for k_, v_ in ev_.items() if v_.get("phi")}
+            res["tstat_exp"] = exp_
+            res["tstat_sel"] = soccer.stat_markets(exp_, res["home"]["name"], res["away"]["name"], phi)
+            res["tstat_n"] = (sty["model"]["n"].get(hid, 0), sty["model"]["n"].get(aid, 0))
+            res["style"] = {"home": ph_, "away": pa_, "tags": (styles.tags(ph_, sty["norms"]), styles.tags(pa_, sty["norms"])),
+                            "clash": styles.clash(ph_, pa_, res["home"]["name"], res["away"]["name"]), "ref": rinfo, "model": True}
+        else:
+            res["tstat_exp"], res["tstat_sel"] = soccer.team_stat_markets(res["lam"], prof["home"], prof["away"],
+                                                                          res["home"]["name"], res["away"]["name"],
+                                                                          (ref or {}).get("k", 1.0) * (1.15 if res.get("derby") else 1.0))
+            res["tstat_n"] = (prof["home"] or {}).get("n", 0), (prof["away"] or {}).get("n", 0)
+            res["style"] = None
     except Exception:
-        res["tstat_exp"], res["tstat_sel"], res["tstat_n"] = None, [], (0, 0)
+        res["tstat_exp"], res["tstat_sel"], res["tstat_n"], res["style"] = None, [], (0, 0), None
         prof = {"home": None, "away": None}
+    try:  # 🎲 3+ gol · 9+ korner · 3+ kart birlikte
+        sty_ = c_style(lg) if lg not in espn.CUPS else None
+        phi_ = {k_: v_["phi"] for k_, v_ in ((styles.saved_eval() or {}).get("stats") or {}).items() if v_.get("phi")}
+        res["trio"] = soccer.trio(res["probs"].get("Ü2.5"), res.get("tstat_exp"), phi_, (sty_ or {}).get("rho"))
+    except Exception:
+        res["trio"] = None
     # 👟 oyuncu bahisleri: şut · isabetli şut · gol (yalnız üst)
     try:
         lu_ = soccer.lineups(S)
@@ -756,7 +804,7 @@ def soccer_pre():
         ss[f"n{eid}"] = ss.get(f"n{eid}", 0) + 1
     auto = c[1].toggle("Kadro gelince otomatik güncelle", value=True)
     with st.spinner("Analiz ediliyor…"):
-        a = c_soccer_analysis(ev, market_w, odds_key, ss.get(f"n{eid}", 0))
+        a = c_soccer_analysis(ev, market_w, odds_key, ss.get(f"n{eid}", 0), refov().get(str(eid)))
     mins = (a["kickoff"] - datetime.now(TZ)).total_seconds() / 60 if a["kickoff"] else 999
 
     @st.fragment(run_every=300 if (auto and 0 < mins < 100 and not a["confirmed"]) else None)
@@ -806,6 +854,66 @@ def fprop_panel(a):
         st.markdown("".join(cards), unsafe_allow_html=True)
     st.caption("Şut 2+ = en az 2 şut (2.5 değil 1.5 üstü). Her kutuda olasılık · asgari oran. Nesine'deki oran asgari orandan yüksekse "
                "değerli. Yeşil olanlar ne çok kolay (düşük oranlı) ne de piyango. Oyuncu oynamazsa bahis genelde iade edilir.")
+
+
+def referee_box(a):
+    """🟨 Hakem kartı + (ESPN'de yoksa) elle seçim. Seçim kart/faul tahminlerine ve kart bahislerine işler."""
+    rf = a.get("ref")
+    sm = (a.get("style") or {}).get("ref") or {}
+    if rf and rf.get("n"):
+        mf = sm.get("cards")
+        st.markdown(f"<div class='cp'><div class='t'><b>🟨 Hakem: {html.escape(rf['name'])}</b><i>{'elle seçildi' if rf.get('manual') else 'ESPN'}"
+                    f"{' · ' + html.escape(LG_NAME.get(rf['src'], rf['src'])) + ' verisi' if rf.get('src') else ''}</i></div>"
+                    f"<div class='pills'><span class='pill'>{rf['n']} maç</span><span class='pill {'r' if rf['cards'] > rf['lg_cards'] else 'g'}'>"
+                    f"ort. {rf['cards']:.1f} kart (lig {rf['lg_cards']:.1f})</span>" + (f"<span class='pill'>{rf['fouls']:.0f} faul/maç</span>" if rf.get("fouls") else "")
+                    + f"<span class='pill'>kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>"
+                    + (f"<span class='pill g'>takım sertliği ayrılınca hakem etkisi: kart {(mf - 1) * 100:+.0f}%</span>" if mf else "")
+                    + "</div></div>", unsafe_allow_html=True)
+    elif rf:
+        st.caption(f"Hakem {rf['name']}: bu sezon kayıtlı maçı bulunamadı; kart tahmini lig ortalamasıyla yapıldı.")
+    else:
+        st.caption("Hakem ESPN'de yazmıyor. Biliyorsanız (Nesine maç detayında genelde yazar) aşağıdan seçin; kart ve faul tahmini buna göre güncellenir.")
+    try:
+        refs = extra.referee_list(a["lg"])
+    except Exception:
+        refs = {}
+    if not refs:
+        return
+    eid = str(a["eid"])
+    cur = refov().get(eid)
+    opts = ["—"] + list(refs)
+    lbl = lambda n: n if n == "—" else f"{n} · {refs[n]['cards']:.1f} kart · {refs[n]['n']} maç" + (
+        f" ({LG_NAME.get(refs[n]['lg'], refs[n]['lg'])})" if refs[n]["lg"] != a["lg"] else "")
+    with st.expander("✏️ Hakemi seç / değiştir", expanded=not rf):
+        with st.form(f"reff{eid}", border=False):
+            pick = st.selectbox("Hakem", opts, index=opts.index(cur) if cur in opts else 0, format_func=lbl, label_visibility="collapsed")
+            if st.form_submit_button("Uygula", type="primary", width="stretch"):
+                ov = refov()
+                if pick == "—":
+                    ov.pop(eid, None)
+                else:
+                    ov[eid] = pick
+                try:
+                    book().save_file("hakemler.json", ov)
+                except Exception:
+                    pass
+                st.rerun()
+
+
+def trio_card(t):
+    """🎲 3+ gol · 9+ korner · 3+ kart: tek tek, ikili, üçlü olasılık + asgari oran."""
+    if not t:
+        return
+    p = t["p"]
+    rows = [("⚽ 3+ gol (2.5 üst)", p[0]), (f"🚩 9+ korner (8.5 üst · bekl. {t['mc']:.1f})", p[1]), (f"🟨 3+ kart (2.5 üst · bekl. {t['mk']:.1f})", p[2]),
+            ("Gol + korner", t["gc"]), ("Gol + kart", t["gk"]), ("Korner + kart", t["ck"]), ("🎲 Üçü birden", t["all"])]
+    legs = "".join(f"<div class='leg'><div class='m'>{pct(q)} · adil oran {1 / max(q, 0.01):.2f}</div><div class='b'>{html.escape(n)}</div>"
+                   f"<div class='o'>{ledger.min_odds(q):.2f}</div></div>" for n, q in rows)
+    rho = t.get("rho") or {}
+    st.markdown("<div class='cp'><div class='t'><b>🎲 3 gol · 9 korner · 3 kart</b><i>sağdaki = asgari oran</i></div>" + legs
+                + f"<div class='ds' style='margin-top:6px'>Birlikte gelme hesabı ligdeki ilişkiyi de katar (gol–korner {rho.get('gc', 0):+.2f}, "
+                  f"gol–kart {rho.get('gk', 0):+.2f}, korner–kart {rho.get('ck', 0):+.2f}); bağımsız sayılsa üçlü %{t['indep'] * 100:.1f} olurdu. "
+                  "Kombine/hazır kupon oranı asgari orandan yüksekse değerlidir.</div></div>", unsafe_allow_html=True)
 
 
 def show_soccer(a):
@@ -914,31 +1022,50 @@ def show_soccer(a):
                                    + ", ".join(html.escape(x["Oyuncu"]) for x in risk))
         else:
             st.caption("Sakat/cezalı bilgisi alınamadı.")
-        rf = a.get("ref")
-        if rf and rf.get("n"):
-            st.markdown(f"<span class='chip'>🟨 Hakem {html.escape(rf['name'])}: {rf['n']} maç · ort. {rf['cards']:.1f} kart · {rf['fouls']:.0f} faul "
-                        f"(lig ort. {rf['lg_cards']:.1f} kart) · kartların %{rf['home_share'] * 100:.0f}'i ev sahibine</span>", unsafe_allow_html=True)
-        elif rf:
-            st.caption(f"Hakem {rf['name']}: bu sezon ligde kayıtlı maçı yok.")
-        else:
-            st.caption("Hakem henüz açıklanmadı (genelde maçtan 1-2 gün önce).")
+        referee_box(a)
         stt = extra.status()
         if stt:
             st.caption("Kaynak durumu: " + " · ".join(f"{k}: {v}" for k, v in stt.items()))
     with d2:
         ex = a.get("tstat_exp")
+        sty = a.get("style")
+        if sty and (sty.get("home") or sty.get("away")):
+            cards_ = []
+            for i, (side, tm) in enumerate((("home", H), ("away", A))):
+                p = sty.get(side) or {}
+                tg = (sty.get("tags") or ([], []))[i]
+                nums = [f"Top %{p['poss']:.0f}" if p.get("poss") is not None else None,
+                        f"{p['total']:.1f} şut" if p.get("total") is not None else None,
+                        f"{p['crosses']:.0f} orta" if p.get("crosses") is not None else None,
+                        f"{p['fouls']:.0f} faul" if p.get("fouls") is not None else None]
+                num_h = "".join("<span class='pill'>" + html.escape(t) + "</span>" for t in nums if t)
+                tag_h = "".join("<span class='pill g'>" + e_ + " " + html.escape(t_) + "</span>" for e_, t_ in tg) or \
+                    "<span class='pill'>Lig ortalamasına yakın, belirgin tarz yok</span>"
+                icon = "🏠" if side == "home" else "✈️"
+                cards_.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{icon} {html.escape(tm['name'])}</b>"
+                              f"<i>oyun tarzı</i></div><div class='pills'>{num_h}</div><div class='pills'>{tag_h}</div></div>")
+            st.markdown("".join(cards_), unsafe_allow_html=True)
+            if sty.get("clash"):
+                st.markdown("<div class='cp'><div class='t'><b>⚔️ Tarz çatışması</b></div>"
+                            + "".join(f"<div class='ds' style='margin:4px 0'>• {html.escape(c_)}</div>" for c_ in sty["clash"]) + "</div>",
+                            unsafe_allow_html=True)
         if ex:
-            names = [("🎯 Şut", "total"), ("🥅 İsabetli şut", "on"), ("🧤 Kaleci kurtarışı", "saves"), ("🚩 Korner", "corners"), ("🟨 Kart", "cards")]
+            names = [("🎯 Şut", "total"), ("🥅 İsabetli şut", "on"), ("🧤 Kaleci kurtarışı", "saves"), ("🚩 Korner", "corners"),
+                     ("🟨 Kart", "cards"), ("🦵 Faul", "fouls")]
             rows_ = []
             for n_, k in names:
+                if k not in ex["home"] or k not in ex["away"]:
+                    continue
                 h, w = ex["home"][k], ex["away"][k]
                 sh = h / (h + w) * 100 if h + w > 0 else 50
                 rows_.append(f"<div class='cmp'><b>{h:.1f}</b><span>{n_}<small>toplam {h + w:.1f}</small></span><b>{w:.1f}</b></div>"
                              f"<div class='cbar'><div class='ch' style='width:{sh:.0f}%'></div><div class='ca' style='width:{100 - sh:.0f}%'></div></div>")
+            how = ("tüm sezon, rakip gücüne göre ayarlı" + (" · hakem dahil" if (sty or {}).get("ref", {}).get("key") else "")) \
+                if (sty or {}).get("model") else "son maçların ortalaması"
             st.markdown(f"<div class='cp'><div class='t'><b>🏠 {html.escape(H['name'])}</b><i>{html.escape(A['name'])} ✈️</i></div>"
                         + "".join(rows_) + "<div class='ds' style='margin-top:8px'>Maç başına beklenen değerler · "
-                        f"ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maçın verisinden (son maçlar daha ağır)</div></div>", unsafe_allow_html=True)
-            sel = sorted([s for s in a["tstat_sel"] if 0.62 <= s["p"] <= 0.9], key=lambda s: -s["p"])
+                        f"{how} · ev {a['tstat_n'][0]}, dep {a['tstat_n'][1]} maç</div></div>", unsafe_allow_html=True)
+            sel = sorted([s for s in a["tstat_sel"] if 0.50 <= s["p"] <= soccer.MAX_P], key=lambda s: -s["p"])
             seen, legs = set(), []
             for s in sel:
                 key = s["kod"][:3] if s["kod"][0] == "TS" else s["kod"][:2]
@@ -948,12 +1075,16 @@ def show_soccer(a):
                 mo = ledger.min_odds(s["p"])
                 legs.append(f"<div class='leg'><div class='m'>{pct(s['p'])} · adil oran {1 / s['p']:.2f}</div>"
                             f"<div class='b'>{html.escape(s['Bahis'])}</div><div class='o'>{mo:.2f}</div></div>")
-                if len(legs) >= 8:
+                if len(legs) >= 10:
                     break
             if legs:
                 st.markdown("<div class='cp'><div class='t'><b>📊 İstatistik bahisleri</b><i>sağdaki = asgari oran</i></div>"
                             + "".join(legs) + "</div>", unsafe_allow_html=True)
-                st.caption("Bu pazarların oranı veri kaynağında yok: sitenizdeki oran sağdaki asgari orandan yüksekse değerlidir.")
+                st.caption("Yalnız üst seçenekleri; asgari oranı 1.40'ın altında kalan (neredeyse kesin) çizgiler gösterilmez. "
+                           "Bu pazarların oranı veri kaynağında yok: sitenizdeki oran sağdaki asgari orandan yüksekse değerlidir.")
+            else:
+                st.caption("Asgari oranı 1.40'ın üstünde, tutma ihtimali %50+ istatistik bahsi yok.")
+            trio_card(a.get("trio"))
         else:
             st.write("Bu takımların geçmiş maç istatistikleri alınamadı.")
     with d3:
@@ -1395,7 +1526,8 @@ def nba_live_tab():
 
 # ================================================================ GÜNÜN ÖNERİLERİ
 @st.cache_data(ttl=600, show_spinner=False)
-def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
+def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False, refs=()):
+    refs = dict(refs)
     now = datetime.now(TZ)
     pool, n, errs, hot = [], 0, 0, []
 
@@ -1406,7 +1538,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
 
     def one(e):
         try:
-            return e, soccer_analysis_raw(e, mw, key)
+            return e, soccer_analysis_raw(e, mw, key, refs.get(str(e["id"])))
         except Exception:
             return e, None
     for e, a in espn.pmap(one, evs, workers=6):
@@ -1425,6 +1557,9 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
             a["lam"], soccer.score_matrix(*a["lam"]), (a.get("h1_share") or (None,))[0])
         pool += coupons.candidates(m, a["recs"], extra_m, a["confidence"], "⚽", a.get("tstat_sel"))
         pool += coupons.fprop_candidates(m, a.get("fprop_sel"))
+        if a.get("trio"):
+            pool.append({**coupons._base(m, "⚽"), "Bahis": "3+ gol · 9+ korner · 3+ kart", "Tür": "trio", "kod": ("TRIO", 2.5, 8.5, 2.5),
+                         "p": a["trio"]["all"], "Oran": round(1 / max(a["trio"]["all"], 0.01), 2), "Gerçek": False, "parts": a["trio"]["p"]})
     if with_nba:
         stand = espn.nba_standings()
         for e in espn.nba_events(day):
@@ -1462,7 +1597,7 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False):
 @st.cache_data(ttl=600, show_spinner=False, max_entries=6)
 def c_day_bundle(day, lgs, mw, key, with_nba, with_props, bucket):
     """Kupon paketi 5 dakikalık dilimlerde önbellekte; her dokunuşta yeniden kurulmaz."""
-    pool, n, errs, hot = c_day_pool(day, lgs, mw, key, with_nba, with_props)
+    pool, n, errs, hot = c_day_pool(day, lgs, mw, key, with_nba, with_props, False, tuple(sorted(refov().items())))
     now_ = datetime.now(TZ)
     started = {c["mid"] for c in pool if c.get("ko") and espn.local_dt(c["ko"]) <= now_}
     pool = [c for c in pool if c["mid"] not in started]
@@ -1477,7 +1612,8 @@ def build_bundle(pool):
     fpool = [x for x in pool if x.get("Tür") == "fprop"]
     plog = [{k_: x[k_] for k_ in ("Bahis", "mid", "Spor", "Saat", "Maç", "kod", "p", "Oran", "Gerçek", "real", "lg")}
             for x in pool if x.get("Tür") == "plog"][:400]
-    pool = [x for x in pool if x.get("Tür") not in ("fprop", "plog")]
+    trio = sorted([x for x in pool if x.get("Tür") == "trio"], key=lambda x: -x["p"])[:8]
+    pool = [x for x in pool if x.get("Tür") not in ("fprop", "plog", "trio")]
     fprops, per = [], {}
     for x in sorted(fpool, key=lambda x: (-(x.get("Yıldız") or 1), -x["p"])):
         if per.get(x["mid"], 0) >= 2 or len(fprops) >= 10:
@@ -1524,7 +1660,7 @@ def build_bundle(pool):
         else:
             scen[mid] = {"Maç": f"{c0['Spor']} {c0['Saat']} {c0['Maç']}", "Senaryo": "", "Kuponlardaki seçimler": " · ".join(x["Bahis"] for x in sels)}
     return {"israr": israr, "top": top, "kombine": kom, "kombine_nba": kom_n, "stat": stat, "props": props, "system": system,
-            "scen": list(scen.values()), "fprops": fprops, "plog": plog}
+            "scen": list(scen.values()), "fprops": fprops, "plog": plog, "trio": trio}
 
 
 SYS_TITLE = {"karma": "Yüksek oranlı karma sistem (1.80–4.50 oranlar)",
@@ -1898,6 +2034,7 @@ def show_bundle(b, unit, results_map=None):
         else:
             st.write("Bugün futbolda değeri %5'i geçen seçim yok.")
         fprops_box(b.get("fprops") or [], R)
+        trio_box(b.get("trio") or [], R)
         st.markdown("#### Profesyonel kombineler (en fazla 2-3 maç)")
         if not b["kombine"]:
             st.write("Kurallara uyan (gerçek oran, pozitif değer) kombine yok.")
@@ -1959,6 +2096,24 @@ def fprops_box(sel, R):
                "Yalnız 'üst' seçilir; ilk 11 açıklandıktan sonra hesap daha güvenilirdir.")
     if R is None:
         add_bet_ui("dayfp", sel)
+
+
+def trio_box(sel, R):
+    st.markdown("#### 🎲 3 gol · 9 korner · 3 kart (aynı maçta)")
+    if not sel:
+        st.write("Bugün hesaplanabilen maç yok.")
+        return
+    legs = []
+    for x in sel:
+        res_ = f"{results.ICON[results.settle(x, R.get(x['mid']))]} " if R is not None else ""
+        pr = x.get("parts") or [0, 0, 0]
+        legs.append(f"<div class='leg'><div class='m'>{html.escape(x.get('Saat') or '')} · gol %{pr[0] * 100:.0f} · korner %{pr[1] * 100:.0f} · "
+                    f"kart %{pr[2] * 100:.0f}</div><div class='b'>{res_}{html.escape(x.get('Maç') or '')}</div>"
+                    f"<div class='o'>{ledger.min_odds(x['p']):.2f}</div><div class='tg'><span class='g'>üçü birden {pct(x['p'])}</span></div></div>")
+    st.markdown("<div class='cp'><div class='t'><b>En olası maçlar</b><i>sağdaki = asgari oran</i></div>" + "".join(legs) + "</div>",
+                unsafe_allow_html=True)
+    st.caption("3+ gol, 9+ korner ve 3+ kartın aynı maçta birlikte gelme olasılığı. Sitedeki hazır kombo/kupon oranı asgari orandan "
+               "yüksekse değerlidir. Maç sayfasındaki İstatistik sekmesinde ikili kombolar da var.")
 
 
 def all_selections(b):
@@ -2025,7 +2180,7 @@ def day_tab():
         st.info("O günün kayıtlı önerisi yok (ücretsiz sunucu uyuyunca kayıtlar silinir). Kuponlar o günün maç öncesi verisiyle "
                 "yeniden hesaplanıyor; gerçek öneriyle küçük farklar olabilir.")
         with st.spinner("O günün maçları yeniden hesaplanıyor…"):
-            pool, n, errs, _ = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props, True)
+            pool, n, errs, _ = c_day_pool(day, tuple(leagues), market_w, odds_key, with_nba, with_props, True, tuple(sorted(refov().items())))
         if not pool:
             st.write("O gün için maç bulunamadı.")
             return
@@ -2154,7 +2309,7 @@ def karne_view():
             flag = ("🔴 model aşırı iyimser" if n >= 15 and gap < -0.10 else "🟡 az veri" if n < 15 else
                     "🟢 beklentiyle uyumlu" if abs(gap) <= 0.06 else ("🟢 beklentinin üstünde" if gap > 0 else "🟡 beklentinin altında"))
             pills = [(f"Tutan {h}/{n} (%{act * 100:.0f})", "g" if gap >= -0.05 else "r"), (f"Model beklentisi %{exp_ * 100:.0f}", ""),
-                     ] + ([(f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] if cat not in ("⚽ Oyuncu", "🏀 Olasılık testi") else []) + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
+                     ] + ([(f"Birim kâr {pnl:+.1f}", "g" if pnl > 0 else "r")] if cat not in ("⚽ Oyuncu", "🏀 Olasılık testi", "⚽ 3-9-3") else []) + ([(f"Kupon {hk}/{nk}", "")] if nk else [])
             cards.append(f"<div class='cp' style='padding-bottom:8px'><div class='t'><b>{cat}</b><i>{flag}</i></div><div class='pills'>"
                          + "".join(f"<span class='pill {c}'>{html.escape(t)}</span>" for t, c in pills) + "</div></div>")
         st.markdown("".join(cards), unsafe_allow_html=True)
@@ -2175,6 +2330,41 @@ VERDICT = {"güçlü": "🟢 Değer buluyor", "zayıf": "🟡 Sınırda", "değe
 
 XMODE = {"cur": "mevcut model", "xgb": "XGBoost", "ens": "XGBoost+model"}
 SN = {"PTS": "Sayı", "REB": "Ribaund", "AST": "Asist", "3PM": "Üçlük", "PRA": "Sayı+Rib+Ast"}
+
+
+def stat_test_box():
+    """⚽ İstatistik modeli: rakibe göre ayarlı tüm sezon modeli ↔ son maç ortalamaları; olasılık kalibrasyonu."""
+    st.caption("Her ligin bu sezonu hafta hafta oynatılır: her hafta yalnız o haftadan önceki maçlarla model kurulur ve o haftanın "
+               "şut, isabetli şut, korner, kaleci kurtarışı, kart ve faul sayıları tahmin edilir. Eski yöntemle (son maç ortalamaları) "
+               "yarışır. Lig taraması ilk seferde lig başına ~1 dk sürebilir.")
+    if st.button("İstatistik testini çalıştır", width="stretch", key="sttest"):
+        bar = st.progress(0.0, "Lig taraması…")
+        lgs = [l_ for l_ in SOCCER if l_ not in espn.CUPS]
+        styles.run_eval(lgs, extra.league_scan, progress=lambda f, t: bar.progress(min(1.0, f), t))
+        bar.empty()
+        st.cache_data.clear()
+    ev_ = styles.saved_eval()
+    if not ev_ or not ev_.get("stats"):
+        st.info("Henüz test yapılmadı.")
+        return
+    pills = []
+    for k in ("total", "on", "corners", "saves", "cards", "fouls"):
+        r = ev_["stats"].get(k)
+        if not r:
+            continue
+        cls = "g" if r["gain"] > 0 else "r"
+        extra_ = f" · top payı etkisi {r['poss_b'] * 100:+.0f}%/10 puan" if r.get("poss_use") else ""
+        pills.append(f"<span class='pill {cls}'>{styles.SNAME[k].capitalize()}: hata {-r['gain']:+.1f}%{extra_}</span>")
+    st.markdown(f"<div class='cp'><div class='t'><b>⚽ İstatistik modeli</b><i>{len(ev_.get('leagues') or [])} lig · eski yönteme göre</i></div>"
+                f"<div class='pills'>{''.join(pills)}</div></div>", unsafe_allow_html=True)
+    ks = [k for k in ("corners", "cards", "on", "saves", "total", "fouls") if k in ev_["stats"]]
+    ck = st.segmented_control("İstatistik", ks, default=ks[0], format_func=lambda k: styles.SNAME[k].capitalize(), key="stk",
+                              label_visibility="collapsed") or ks[0]
+    r = ev_["stats"][ck]
+    calib_card(f"📏 {styles.SNAME[ck].capitalize()} 'üst' olasılıkları gerçekte", r.get("bins") or [],
+               f"Dağılım genişliği (phi) {r['phi']:.2f} olarak ölçüldü ve olasılık hesabında kullanılıyor. {r['n']} takım-maç.", min_n=30)
+    st.caption("Hata eksi = yeni model daha isabetli. Top payı etkisi: topa daha çok sahip olacak takımın şut/korner beklentisine eklenen "
+               "pay (yalnız testte işe yaradıysa).")
 
 
 def nba_test_box():
@@ -2284,6 +2474,8 @@ def test_tab():
         sv = backtest.run_all(progress=lambda f, lg: bar.progress(f, f"{LG_NAME.get(lg, lg)} test ediliyor…"))
         bar.empty()
         st.cache_data.clear()
+    with st.expander("⚽ İstatistik modeli testi (şut · korner · kurtarış · kart · faul)", expanded=False):
+        stat_test_box()
     with st.expander("🏀 NBA oyuncu testi (XGBoost · rakip zaafı · olasılık)", expanded=False):
         nba_test_box()
     if not sv:
