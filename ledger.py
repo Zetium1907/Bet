@@ -6,7 +6,7 @@ geçici tutulur (uyuyunca silinir); CSV olarak indirip geri yükleyebilirsiniz.
 """
 from __future__ import annotations
 
-__version__ = "v20"
+__version__ = "v38"
 
 import csv
 import io
@@ -130,7 +130,8 @@ class Ledger:
 
 # ---------------------------------------------------------------- kayıt
 def _leg(c):
-    keep = ("Maç", "mid", "lg", "Saat", "Spor", "Bahis", "kod", "p", "Oran", "Site", "Gerçek", "kickoff")
+    keep = ("Maç", "mid", "lg", "Saat", "Spor", "Bahis", "kod", "p", "Oran", "Site", "Gerçek", "kickoff", "ko", "f", "Tahmin", "sd",
+            "k11", "Yıldız", "Değer")
     d = {k: c.get(k) for k in keep}
     d["Öneri"] = c.get("Oran")  # uygulamanın gösterdiği oran (oran kaybını ölçmek için)
     return d
