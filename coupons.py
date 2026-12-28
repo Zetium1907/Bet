@@ -6,7 +6,7 @@ ESPN'de yok: "tahmini oran" adil oranın %90'ıdır (tipik site marjı) ve sited
 """
 from __future__ import annotations
 
-__version__ = "v36"
+__version__ = "v38"
 
 import math
 import re
@@ -102,7 +102,8 @@ def prop_candidates(match, props):
         out.append({**_base(match, "🏀"), "Bahis": f"{r['Oyuncu']} ({r['Takım']}) {r['İstatistik']} {r['Seçim']} {r['Çizgi']:g}",
                     "kod": ("PP", r["pid"], r["İstatistik"], r["Seçim"], r["Çizgi"]), "p": r["Olasılık"], "Oran": r["Oran"],
                     "Gerçek": r["Gerçek çizgi"], "Site": r["Site"], "Değer": r["Değer"], "Yıldız": r["Yıldız"], "Güven": 0.65,
-                    "Tür": "prop", "pid": r["pid"], "hit": r["Son 10"]})
+                    "Tür": "prop", "pid": r["pid"], "hit": r["Son 10"], "f": r.get("f"), "Tahmin": r["Tahmin"], "sd": r["sd"],
+                    "Oyuncu": r["Oyuncu"], "İst": r["İstatistik"]})
     return out
 
 
