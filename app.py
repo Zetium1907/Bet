@@ -17,8 +17,8 @@ import streamlit as st
 
 
 st.set_page_config(page_title="Bahis Analiz", page_icon="⚽", layout="wide")
-APP_VERSION = "v37"
-REQUIRED = {"espn": "v35", "soccer": "v36", "nba": "v35", "coupons": "v36", "results": "v36", "extra": "v37", "ledger": "v20", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35", "styles": "v36"}  # her dosyanın beklenen sürümü
+APP_VERSION = "v38"
+REQUIRED = {"espn": "v35", "soccer": "v36", "nba": "v38", "coupons": "v38", "results": "v36", "extra": "v37", "ledger": "v38", "backtest": "v26", "euroleague": "v33", "nbaml": "v35", "matchup": "v35", "styles": "v36", "learn": "v38"}  # her dosyanın beklenen sürümü
 
 
 def _check_versions():
@@ -53,6 +53,7 @@ import backtest  # noqa: E402
 import nbaml  # noqa: E402
 import matchup  # noqa: E402
 import styles  # noqa: E402
+import learn  # noqa: E402
 import extra  # noqa: E402
 from espn import SOCCER, TZ, DataError  # noqa: E402
 st.markdown("""<style>
@@ -1593,14 +1594,189 @@ def c_day_pool(day, lgs, mw, key, with_nba, with_props, finished=False, refs=())
                 pool += coupons.prop_candidates(m, [r for r in d["props"] if r["Yıldız"] >= 2 and "durumu:" not in (r.get("Not") or "")])
                 pool += [{**coupons._base(m, "🏀"), "Bahis": f"{r['Oyuncu']} {r['İstatistik']} Üst {r['Çizgi']:g}", "Tür": "plog",
                           "kod": ("PP", r["pid"], r["İstatistik"], "Üst", r["Çizgi"]), "p": r["Olasılık"], "Oran": r["Oran"],
-                          "Gerçek": False, "real": bool(r.get("Gerçek çizgi"))} for r in d["props"] if r["Olasılık"] >= 0.5]
+                          "Gerçek": False, "real": bool(r.get("Gerçek çizgi")), "f": r.get("f"), "Tahmin": r["Tahmin"],
+                          "sd": r["sd"], "Oyuncu": r["Oyuncu"], "İst": r["İstatistik"], "Yıldız": r["Yıldız"], "Değer": r["Değer"]}
+                         for r in d["props"] if r["Olasılık"] >= 0.5]
     return pool, n, errs, hot
 
 
+# ============================================================ 🧠 hatalardan öğrenme
+LEARN_FILE = "ogrenme.json"
+_LEARN_ROWS = {}
+
+
+def learn_data():
+    if "learn" not in ss:
+        try:
+            ss.learn = book().load_file(LEARN_FILE, {}) or {}
+        except Exception:
+            ss.learn = {}
+    d = ss.learn
+    d.setdefault("days", {})
+    d.setdefault("rev", {})
+    d.setdefault("done", [])
+    return d
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def c_learn_model(sig):
+    return learn.fit(_LEARN_ROWS.get(sig, []))
+
+
+def learn_model():
+    d = learn_data()
+    rows = [r for v in d["days"].values() for r in v]
+    sig = f"{len(rows)}:{max(d['days']) if d['days'] else ''}"
+    _LEARN_ROWS[sig] = rows
+    try:
+        return c_learn_model(sig)
+    except Exception:
+        return None
+
+
+def _ledger_legs(day):
+    try:
+        bets = book().load() or []
+    except Exception:
+        return []
+    out = []
+    for bt in bets:
+        for lg_ in bt.get("legs") or []:
+            ko = espn.local_dt(lg_.get("ko") or lg_.get("kickoff")) if (lg_.get("ko") or lg_.get("kickoff")) else None
+            d_ = ko.date() if ko else (datetime.fromisoformat(bt["t"]).date() if bt.get("t") else None)
+            if d_ == day and lg_.get("kod") and lg_.get("mid") and lg_.get("p"):
+                out.append({**lg_, "_tutar": bt.get("tutar"), "_tür": bt.get("tür")})
+    return out
+
+
+def learn_sync(max_days=2):
+    """Geçmiş günleri (son 10 gün) sonuçlarla işle: veri setine ekle + günlük otopsi. Gist'e kaydedilir."""
+    d = learn_data()
+    today = datetime.now(TZ).date()
+    done_n, changed = 0, False
+    for i in range(1, 11):
+        day = today - timedelta(days=i)
+        iso = day.isoformat()
+        if iso in d["done"] or done_n >= max_days:
+            continue
+        b = snap_load(day)
+        if not b:
+            if i >= 3:
+                d["done"].append(iso)
+                changed = True
+            continue
+        done_n += 1
+        rec = all_selections(b)
+        plog = b.get("plog") or []
+        if len(plog) > 220:  # veri seti dengeli kalsın: olasılık sırasına göre eşit aralıklı örnek
+            plog = sorted(plog, key=lambda x: x["p"])[::max(1, len(plog) // 220)]
+        mine = _ledger_legs(day)
+        R = results.fetch_results(rec + plog + mine)
+        rows, seen, pending = [], set(), 0
+        for s in rec + plog:
+            key = (s.get("mid"), tuple(s.get("kod") or ()))
+            if key in seen or s.get("p") is None:
+                continue
+            seen.add(key)
+            o = results.settle(s, R.get(s["mid"]))
+            if o is None:
+                pending += 1
+            elif o in (True, False):
+                rows.append(learn.row(s, o, iso))
+        d["days"][iso] = rows
+        rv = learn.day_review(rec, R, results.settle, results.clv)
+        mv = learn.day_review(mine, R, results.settle, results.clv) if mine else None
+
+        def compact(r):
+            if not r:
+                return None
+            return {"n": r["n"], "hit": r["hit"], "exp": r["exp"], "p_bad": r["p_bad"], "kinds": r["kinds"],
+                    "lost": [{"b": it["sel"].get("Bahis"), "m": it["sel"].get("Maç"), "p": it["sel"]["p"], "icon": it["icon"], "text": it["text"],
+                              "kind": it["kind"], "fam": learn.family(it["sel"])}
+                             for it in sorted(r["items"], key=lambda x: -x["sel"]["p"]) if it["o"] is False][:25]}
+        d["rev"][iso] = {"rec": compact(rv), "mine": compact(mv)}
+        if pending == 0 or i >= 2:
+            d["done"].append(iso)
+        changed = True
+    if changed:
+        keep = sorted(d["days"])[-75:]  # son ~75 gün
+        d["days"] = {k: d["days"][k] for k in keep}
+        d["rev"] = {k: v for k, v in d["rev"].items() if k in keep or k >= keep[0]} if keep else d["rev"]
+        d["done"] = sorted(set(d["done"]))[-120:]
+        try:
+            book().save_file(LEARN_FILE, d)
+        except Exception:
+            pass
+    return changed
+
+
+def _review_block(title, r):
+    if not r:
+        return ""
+    pb = r["p_bad"]
+    verdict = ("normal dalgalanma, modelde sorun göstermiyor" if pb >= 0.2 else
+               "kötü gün ama şans sınırları içinde" if pb >= 0.05 else "olağan dışı kötü: tek tek nedenlere bakılmalı")
+    kn = {"şans": "🎲 şans/kıl payı", "süre": "⏱️ süre kaybı", "model": "📉 model hatası", "piyasa": "💹 piyasa aleyhe", "olay": "🟥 olay"}
+    pills = "".join(f"<span class='pill {'r' if k_ == 'model' else ''}'>{kn.get(k_, k_)}: {v}</span>" for k_, v in
+                    sorted(r["kinds"].items(), key=lambda kv: -kv[1]))
+    legs = "".join(f"<div class='leg'><div class='m'>{html.escape(x.get('m') or '')} · model %{x['p'] * 100:.0f}</div>"
+                   f"<div class='b'>❌ {html.escape(x.get('b') or '')}</div><div class='o'>{x['icon']}</div>"
+                   f"<div class='ds'>{html.escape(x['text'])}</div></div>" for x in r["lost"][:12])
+    return (f"<div class='cp'><div class='t'><b>{html.escape(title)}</b><i>{r['hit']}/{r['n']} tuttu · beklenen {r['exp']:.1f}</i></div>"
+            f"<div class='ds'>Bu kadar ya da daha kötü bir günün şans eseri olma ihtimali %{pb * 100:.0f} → {verdict}.</div>"
+            f"<div class='pills'>{pills}</div>{legs}</div>")
+
+
+@guard
+def lessons_box():
+    """🧠 Dünün dersleri + öğrenilen düzeltmeler (Öneri sayfasında)."""
+    if book().mode != "gist":
+        return
+    try:
+        import time as _t
+        if _t.time() - ss.get("lsync_t", 0) > 1800:  # oturum başına 30 dk'da bir
+            ss.lsync_t = _t.time()
+            with st.spinner("🧠 Dünkü sonuçlar inceleniyor…"):
+                learn_sync()
+    except Exception as e_:
+        st.caption(f"Öğrenme verisi güncellenemedi ({type(e_).__name__}).")
+    d = learn_data()
+    revs = sorted(k for k, v in d["rev"].items() if v and (v.get("rec") or v.get("mine")))
+    lm = learn_model() or {}
+    last = revs[-1] if revs else None
+    with st.expander(f"🧠 Hatalardan öğrenme{' · ' + datetime.fromisoformat(last).strftime('%d.%m') + ' dersleri' if last else ''}",
+                     expanded=bool(last and last == (datetime.now(TZ).date() - timedelta(days=1)).isoformat())):
+        if last:
+            rv = d["rev"][last]
+            st.markdown(_review_block("📋 Önerilerimiz", rv.get("rec")) + _review_block("📒 Senin bahislerin", rv.get("mine")),
+                        unsafe_allow_html=True)
+        else:
+            st.write("Henüz sonuçlanmış kayıtlı gün yok.")
+        n_ = lm.get("n", 0)
+        if lm.get("use"):
+            st.markdown(f"<div class='cp'><div class='t'><b>✅ Öğrenilenler uygulanıyor</b><i>{n_} seçim · "
+                        f"{'XGBoost' if lm.get('kind') == 'xgboost' else 'lojistik model'}</i></div>"
+                        + "".join(f"<div class='ds' style='margin:4px 0'>• {html.escape(t)}</div>" for t in lm.get("lessons") or [])
+                        + f"<div class='ds' style='margin-top:6px'>Son günlerde test: tahmin kaybı {lm['ll_raw']:.4f} → {lm['ll_new']:.4f}. "
+                          "Bugünkü önerilerin olasılık ve değeri buna göre düzeltildi.</div></div>", unsafe_allow_html=True)
+        else:
+            why = lm.get("why") or ("düzeltme, son günlerin testinde ham olasılıktan iyi çıkmadı" if n_ else "veri yok")
+            st.markdown(f"<div class='cp'><div class='t'><b>⏳ Öğrenme birikiyor</b><i>{n_} seçim</i></div>"
+                        f"<div class='ds'>Henüz uygulanmıyor: {html.escape(why)}.</div>"
+                        + "".join(f"<div class='ds' style='margin:4px 0'>• {html.escape(t)}</div>" for t in lm.get("lessons") or [])
+                        + "</div>", unsafe_allow_html=True)
+        st.caption("Her gün önerilerimiz ve NBA'de %50+ olasılıklı tüm oyuncu tahminleri seçim anındaki bilgileriyle (lig, bahis türü, "
+                   "dakika, rakip zaafı, B2B, fark riski, gerçek çizgi, ilk 11 vb.) sonuçla karşılaştırılır. Model hangi tür seçimde "
+                   "sistemli olarak yanıldığını öğrenir; tek kötü gün kuralları değiştirmez (güçlü düzenlileştirme, tarih sıralı test). "
+                   "Kıl payı ve şans kaynaklı kayıplar ders sayılmaz, süre/model/piyasa kaynaklı olanlar düzeltmeye yansır.")
+
+
 @st.cache_data(ttl=600, show_spinner=False, max_entries=6)
-def c_day_bundle(day, lgs, mw, key, with_nba, with_props, bucket):
-    """Kupon paketi 5 dakikalık dilimlerde önbellekte; her dokunuşta yeniden kurulmaz."""
+def c_day_bundle(day, lgs, mw, key, with_nba, with_props, bucket, lmodel=None):
+    """Kupon paketi 5 dakikalık dilimlerde önbellekte; her dokunuşta yeniden kurulmaz.
+    lmodel: 🧠 hatalardan öğrenen düzeltme modeli (olasılıklar ve değer yeniden hesaplanır)."""
     pool, n, errs, hot = c_day_pool(day, lgs, mw, key, with_nba, with_props, False, tuple(sorted(refov().items())))
+    pool = learn.apply(pool, lmodel)
     now_ = datetime.now(TZ)
     started = {c["mid"] for c in pool if c.get("ko") and espn.local_dt(c["ko"]) <= now_}
     pool = [c for c in pool if c["mid"] not in started]
@@ -1613,7 +1789,8 @@ def build_bundle(pool):
     reg = coupons.Consistency()
     scen_cache = {}
     fpool = [x for x in pool if x.get("Tür") == "fprop"]
-    plog = [{k_: x[k_] for k_ in ("Bahis", "mid", "Spor", "Saat", "Maç", "kod", "p", "Oran", "Gerçek", "real", "lg")}
+    plog = [{k_: x.get(k_) for k_ in ("Bahis", "mid", "Spor", "Saat", "Maç", "kod", "p", "Oran", "Gerçek", "real", "lg", "f", "Tahmin",
+                                      "sd", "Oyuncu", "İst", "Yıldız", "Değer")}
             for x in pool if x.get("Tür") == "plog"][:400]
     trio = sorted([x for x in pool if x.get("Tür") == "trio"], key=lambda x: -x["p"])[:8]
     pool = [x for x in pool if x.get("Tür") not in ("fprop", "plog", "trio")]
@@ -2148,8 +2325,9 @@ def day_tab():
     if view == "Kuponlar":
         day = day_pick("dd", show=False)
         with st.spinner("Günün tüm maçları analiz ediliyor (ilk seferde 30-90 sn)…"):
+            lm = learn_model()
             b, n, errs, hot, started = c_day_bundle(day, tuple(leagues), market_w, odds_key, with_nba, with_props,
-                                                     int(datetime.now(TZ).timestamp() // 300))
+                                                     int(datetime.now(TZ).timestamp() // 300), lm if (lm or {}).get("use") else None)
         if errs:
             st.caption(f"{errs} maçın verisi alınamadı.")
         if started:
@@ -2160,6 +2338,7 @@ def day_tab():
         if snap_save(day, b):
             st.caption("Bu günün ilk kupon önerileri sonuç takibi için kaydedildi.")
         day_summary(day, b, n, hot)
+        lessons_box()
         show_bundle(b, unit)
         st.markdown("#### 🔥 Son saatlerde oranı düşen maçlar")
         if hot:
@@ -2931,3 +3110,4 @@ varsa. Uyarı takıma özel 15 dk ve maç sonu korner beklentisini verir.
 çok isabetlidir; model ondan çok ayrışıyorsa çoğu zaman piyasa haklıdır. ESPN futbolda sakatlık listesi vermez.
 Kendinize bütçe koyun, kaybı kovalamayın.
 """)
+ 
