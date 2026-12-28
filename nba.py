@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v35"
+__version__ = "v38"
 
 import math
 import statistics as stx
@@ -549,7 +549,12 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                             "Tahmin": mu, "Çizgi": line, "Seçim": ("Üst" if over else "Alt"), "Olasılık": prob,
                             "Son 10": f"{hit}/{len(last10)}", "Oran": odd, "Site": bm or ("varsayılan" if not real else "?"),
                             "Değer": edge, "Yıldız": stars, "Gerçek çizgi": real, "Sezon": st["season"], "L5": st["L5"],
-                            "L10": st["L10"], "Not": ", ".join(notes), "sd": sd, "MIN": pl["MIN"], "side": side})
+                            "L10": st["L10"], "Not": ", ".join(notes), "sd": sd, "MIN": pl["MIN"], "side": side,
+                            # 🧠 öğrenme için seçim anının özellikleri
+                            "f": {"z": round((mu - line) / sd, 3), "mf": round(mf, 3), "boost": round(boost, 3), "blow": blow < 1,
+                                  "b2b": b2b < 1, "trend": round(trend, 3), "xgb": k in xp, "doubt": bool(is_doubt(pl)),
+                                  "home": side == "home", "min": round(pl["MIN"], 1), "form": round(st["L5"] / st["season"], 3) if st["season"] else 1.0,
+                                  "spread": abs(spread) if spread is not None else None, "real": bool(real)}})
     out.sort(key=lambda r: (-r["Yıldız"], -(r["Değer"] if r["Değer"] is not None else r["Olasılık"] - 1)))
     return out
 
