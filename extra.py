@@ -4,14 +4,14 @@ o bilgiyi "alınamadı" diye gösterip devam eder.
 """
 from __future__ import annotations
 
-__version__ = "v37"
+__version__ = "v39"
 
 import html
 import json
 import math
 import re
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import threading
 
@@ -512,6 +512,55 @@ def referee_list(lg):
             if r["n"] >= 2 and nm not in out:
                 out[nm] = {"n": r["n"], "cards": r["cards"] / r["n"], "lg": l_}
     return dict(sorted(out.items(), key=lambda kv: (kv[1]["lg"] != lg, -kv[1]["n"])))
+
+
+# ======================================================== hava durumu (Open-Meteo, anahtarsız)
+WX_CODES = {0: "☀️", 1: "🌤️", 2: "⛅", 3: "☁️", 45: "🌫️", 48: "🌫️", 51: "🌦️", 53: "🌦️", 55: "🌧️", 61: "🌧️", 63: "🌧️", 65: "🌧️",
+            71: "🌨️", 73: "🌨️", 75: "❄️", 80: "🌦️", 81: "🌧️", 82: "⛈️", 95: "⛈️", 96: "⛈️", 99: "⛈️"}
+
+
+def weather(summary, ko):
+    """Maç saatinde stadyumun hava durumu: sıcaklık, yağış (mm/saat), rüzgâr (km/s). Maçtan en fazla 6 gün önce."""
+    try:
+        v = ((summary or {}).get("gameInfo") or {}).get("venue") or {}
+        ad = v.get("address") or {}
+        city, country = ad.get("city"), ad.get("country")
+        if not city or not ko:
+            return None
+        now = datetime.now(TZ)
+        if (ko - now).days > 6 or (now - ko).days > 1:
+            return None
+        key = norm(f"{city} {country}")
+        p = CACHE / "geo.json"
+        geo = espn._read(p) or {"t": 0, "d": {}}
+        if key not in geo["d"]:
+            r = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                             params={"name": city, "count": 5, "language": "en", "format": "json"}, timeout=10).json()
+            res = r.get("results") or []
+            pick = next((x for x in res if country and country.lower() in (x.get("country") or "").lower()), res[0] if res else None)
+            geo["d"][key] = [pick["latitude"], pick["longitude"]] if pick else None
+            geo["t"] = time.time()
+            p.write_text(json.dumps(geo))
+        ll = geo["d"].get(key)
+        if not ll:
+            return None
+        kou = ko.astimezone(timezone.utc)
+        d = get("https://api.open-meteo.com/v1/forecast",
+                {"latitude": ll[0], "longitude": ll[1], "hourly": "temperature_2m,precipitation,wind_speed_10m,weather_code",
+                 "start_date": f"{kou:%Y-%m-%d}", "end_date": f"{kou:%Y-%m-%d}", "timezone": "UTC"}, ttl=3 * 3600) or {}
+        h = d.get("hourly") or {}
+        times = h.get("time") or []
+        tgt = f"{kou:%Y-%m-%dT%H}:00"
+        i = times.index(tgt) if tgt in times else min(range(len(times)), key=lambda j: abs(int(times[j][11:13]) - kou.hour)) if times else None
+        if i is None:
+            return None
+        w = {"temp": h["temperature_2m"][i], "rain": h["precipitation"][i], "wind": h["wind_speed_10m"][i], "code": h["weather_code"][i],
+             "city": city}
+        w["icon"] = WX_CODES.get(w["code"], "🌡️")
+        w["bad"] = (w["rain"] or 0) >= 2 or (w["wind"] or 0) >= 35 or (w["temp"] is not None and w["temp"] <= 0)
+        return w
+    except Exception:
+        return None
 
 
 # ======================================================== hakem ataması (Transfermarkt)
