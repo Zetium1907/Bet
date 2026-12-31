@@ -16,14 +16,15 @@
 """
 from __future__ import annotations
 
-__version__ = "v38"
+__version__ = "v39"
 
 import math
 from datetime import date
 
 import numpy as np
 
-NUM = ("z", "mf", "boost", "blow", "b2b", "trend", "xgb", "doubt", "home", "form", "spread", "real", "k11", "val", "stars")
+NUM = ("z", "mf", "boost", "blow", "b2b", "trend", "xgb", "doubt", "home", "form", "spread", "real", "k11", "val", "stars",
+       "g4", "road", "wind", "rain")
 MAX_SHIFT = 0.12   # bir seçimin olasılığı en fazla ±12 puan düzeltilir
 MIN_ROWS = 150
 
@@ -42,6 +43,8 @@ def family(sel):
     k = tuple(sel.get("kod") or ())
     t = k[0] if k else ""
     if sel.get("Spor") == "🏀":
+        if sel.get("Tür") == "esik":
+            return f"🏀 Eşik {k[2]}"
         if t == "PP":
             return f"🏀 Oyuncu {k[2]}"
         return "🏀 Maç sonucu/handikap" if t in ("ML", "SP", "1", "2") else "🏀 Toplam sayı" if t in ("TOT", "Ü", "A") else f"🏀 {t}"
@@ -82,6 +85,14 @@ def features(sel):
         out["form"] -= 1
     if "spread" in out:
         out["spread"] = min(out["spread"], 20) / 10
+    if "g4" in out:
+        out["g4"] = max(0.0, out["g4"] - 1)          # 4 gecedeki ek maç sayısı
+    if "road" in out:
+        out["road"] = min(out["road"], 6) / 3
+    if "wind" in out:
+        out["wind"] = max(0.0, out["wind"] - 15) / 15  # 15 km/s üstü rüzgâr
+    if "rain" in out:
+        out["rain"] = min(out["rain"], 8) / 4
     return out
 
 
@@ -333,7 +344,8 @@ NUM_TR = {"z": "tahmin–çizgi farkı büyük seçimler", "mf": "rakip zaafı d
           "blow": "fark açılma riski olan maçlar", "b2b": "arka arkaya maç (B2B)", "trend": "dakikası artan oyuncular",
           "xgb": "XGBoost tahmini", "doubt": "sakatlık şüpheli oyuncular", "home": "ev sahibi takım seçimleri",
           "form": "formda (son 5 maç yüksek) oyuncular", "spread": "favori–dış farkı büyük maçlar", "real": "gerçek çizgili seçimler",
-          "k11": "ilk 11 açıklanmış maçlar", "val": "yüksek değer görünen seçimler", "stars": "yüksek yıldızlı seçimler"}
+          "k11": "ilk 11 açıklanmış maçlar", "val": "yüksek değer görünen seçimler", "stars": "yüksek yıldızlı seçimler",
+          "g4": "yoğun fikstür (4 gecede 3+ maç)", "road": "uzun deplasman serisi", "wind": "rüzgârlı maçlar", "rain": "yağmurlu maçlar"}
 
 
 def lessons(rows, cats, w, se):
