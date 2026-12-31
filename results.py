@@ -1,7 +1,7 @@
 """Önceki günün kuponlarını sonuçlandırma (✅ / ❌ / ⏳ / ↩︎ iade) ve kupon fotoğrafını saklama."""
 from __future__ import annotations
 
-__version__ = "v36"
+__version__ = "v39"
 
 import json
 import math
@@ -271,7 +271,7 @@ def clv(sel, res):
 
 
 PBINS = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
-CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ 3-9-3", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu", "🏀 Olasılık testi"]
+CATS = ["💎 Israrlı", "⚽ Tekli", "⚽ Kombine", "⚽ İstatistik", "⚽ Oyuncu", "⚽ 3-9-3", "⚽ Sistem", "🏀 Tekli", "🏀 Kombine", "🏀 Oyuncu", "🏀 Eşik", "🏀 Olasılık testi"]
 
 
 def scorecard(b, R, unit=1.0):
@@ -297,6 +297,8 @@ def scorecard(b, R, unit=1.0):
         single("⚽ Oyuncu", x)
     for x in b.get("trio") or []:
         single("⚽ 3-9-3", x)
+    for x in b.get("esik") or []:
+        single("🏀 Eşik", x)
     pb = {}
     for x in b.get("plog") or []:  # 📏 tüm oyuncu tahminleri: söylenen olasılık gerçekte tutuyor mu?
         s = settle(x, R.get(x["mid"]))
