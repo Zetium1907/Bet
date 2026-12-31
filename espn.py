@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-__version__ = "v35"
+__version__ = "v39"
 
 import hashlib
 import json
@@ -229,7 +229,9 @@ def nba_team_schedule(tid):
     for ev in d.get("events") or []:
         comp = (ev.get("competitions") or [{}])[0]
         stt = ((comp.get("status") or ev.get("status") or {}).get("type") or {})
-        out.append({"id": str(ev.get("id")), "date": ev.get("date"), "done": bool(stt.get("completed")) or stt.get("state") == "post"})
+        home = next((c.get("homeAway") == "home" for c in comp.get("competitors") or [] if str((c.get("team") or {}).get("id") or c.get("id")) == str(tid)), None)
+        out.append({"id": str(ev.get("id")), "date": ev.get("date"), "done": bool(stt.get("completed")) or stt.get("state") == "post",
+                    "home": home})
     return sorted(out, key=lambda x: x["date"] or "")
 
 
