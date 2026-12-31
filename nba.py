@@ -1,7 +1,7 @@
 """NBA: maç tahmini (galibiyet, handikap, toplam sayı), oyuncu sayı/ribaund/asist çizgileri ve canlı uyarılar."""
 from __future__ import annotations
 
-__version__ = "v38"
+__version__ = "v39"
 
 import math
 import statistics as stx
@@ -449,12 +449,60 @@ def analyze_game(ev, summary, standings, books, profiles, market_w=0.65):
 
 
 # ================================================================ oyuncu çizgileri
-def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
-    """Her rotasyon oyuncusu için PTS/REB/AST/PRA/3PM projeksiyonu, çizgi, olasılık, son 10 maç isabeti ve derece."""
+def fatigue(schedule, ko, eid=None):
+    """Takım yorgunluğu: son 4 gecedeki maç sayısı (bu maç dahil) ve üst üste deplasman sayısı."""
+    import espn as _e
+    if not schedule or not ko:
+        return {"g4": 1, "road": 0}
+    g4, prev = 1, []
+    for s in schedule:
+        d = _e.local_dt(s.get("date"))
+        if not d or str(s.get("id")) == str(eid) or d >= ko:
+            continue
+        prev.append((d, s))
+        if (ko - d).total_seconds() <= 3.6 * 86400:
+            g4 += 1
+    road = 0
+    me = next((s for s in schedule if str(s.get("id")) == str(eid)), None)
+    if me and me.get("home") is False:
+        road = 1
+        for d, s in sorted(prev, key=lambda x: x[0], reverse=True):
+            if s.get("home") is False:
+                road += 1
+            else:
+                break
+    return {"g4": g4, "road": road}
+
+
+THRESH = {"PTS": (10, 15, 20, 25, 30, 35, 40), "REB": (4, 6, 8, 10, 12, 14), "AST": (3, 5, 7, 9, 11),
+          "3PM": (1, 2, 3, 4, 5), "PRA": (20, 25, 30, 35, 40, 45, 50)}
+
+
+def thresholds(projs, lo=0.55, hi=1.02 / 1.40):
+    """Eşik bahisleri (15+, 20+ sayı gibi): P(X ≥ eşik) ve asgari oranı 1.40+ olanlar. Oyuncu/istatistik başına en yüksek eşik."""
     out = []
+    for pr in projs:
+        if pr["min"] < 24 or pr.get("doubt"):
+            continue
+        best = None
+        for T in THRESH.get(pr["k"], ()):
+            p = 1 - Phi((T - 0.5 - pr["mu"]) / pr["sd"])
+            if lo <= p <= hi:
+                best = (T, p)  # artan eşik: en yüksek uygun eşik kalır
+        if best:
+            T, p = best
+            out.append({**{k: pr[k] for k in ("pid", "name", "team", "k", "mu", "sd", "side", "f")}, "T": T, "p": p,
+                        "kod": ("PP", pr["pid"], pr["k"], "Üst", T - 0.5)})
+    return sorted(out, key=lambda x: -x["p"])
+
+
+def player_props(game, profiles, prop_lines=None, defense=None, ml=None, want_proj=False):
+    """Her rotasyon oyuncusu için PTS/REB/AST/PRA/3PM projeksiyonu, çizgi, olasılık, son 10 maç isabeti ve derece."""
+    out, projs = [], []
     spread = game.get("spread")
     for side in ("home", "away"):
         team = game[side]
+        fat = (game.get("fat") or {}).get(side) or {}
         rot = rotation(profiles.get(side, []))
         missing = [pl for pl in rot if is_out(pl) and (pl.get("days_off") or 99) < 12]
         env = game["implied"][side] / max(80.0, game["team_avg"][side])
@@ -510,6 +558,13 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                     line, o_over, o_under, bm, real = li["line"], li.get("over"), li.get("under"), li.get("bm"), True
                 else:
                     line, o_over, o_under, bm, real = math.floor(st["season"]) + 0.5, None, None, None, False
+                fz = {"mf": round(mf, 3), "boost": round(boost, 3), "blow": blow < 1, "b2b": b2b < 1, "trend": round(trend, 3), "xgb": k in xp,
+                      "doubt": bool(is_doubt(pl)), "home": side == "home", "min": round(pl["MIN"], 1),
+                      "form": round(st["L5"] / st["season"], 3) if st["season"] else 1.0,
+                      "spread": abs(spread) if spread is not None else None, "real": bool(real),
+                      "g4": fat.get("g4", 1), "road": fat.get("road", 0)}
+                projs.append({"pid": pl["id"], "name": pl["name"], "team": team.get("abbr"), "k": k, "mu": mu, "sd": sd, "side": side,
+                              "min": pl["MIN"], "doubt": bool(is_doubt(pl)), "f": fz})
                 p_over = 1 - Phi((line - mu) / sd)
                 if real and o_over and o_under:  # piyasa çizgisi gerçekse model ile piyasanın marjsız olasılığı harmanlanır
                     mo = (1 / o_over) / (1 / o_over + 1 / o_under)
@@ -545,18 +600,18 @@ def player_props(game, profiles, prop_lines=None, defense=None, ml=None):
                 notes += mnotes
                 if is_doubt(pl):
                     notes.append(f"durumu: {pl['status']}")
+                if fat.get("g4", 1) >= 3:
+                    notes.append(f"{fat['g4']} maç 4 gecede (yorgunluk)")
+                if fat.get("road", 0) >= 4:
+                    notes.append(f"{fat['road']}. üst üste deplasman")
                 out.append({"pid": pl["id"], "Takım": team.get("abbr"), "Oyuncu": pl["name"], "İstatistik": k,
                             "Tahmin": mu, "Çizgi": line, "Seçim": ("Üst" if over else "Alt"), "Olasılık": prob,
                             "Son 10": f"{hit}/{len(last10)}", "Oran": odd, "Site": bm or ("varsayılan" if not real else "?"),
                             "Değer": edge, "Yıldız": stars, "Gerçek çizgi": real, "Sezon": st["season"], "L5": st["L5"],
                             "L10": st["L10"], "Not": ", ".join(notes), "sd": sd, "MIN": pl["MIN"], "side": side,
-                            # 🧠 öğrenme için seçim anının özellikleri
-                            "f": {"z": round((mu - line) / sd, 3), "mf": round(mf, 3), "boost": round(boost, 3), "blow": blow < 1,
-                                  "b2b": b2b < 1, "trend": round(trend, 3), "xgb": k in xp, "doubt": bool(is_doubt(pl)),
-                                  "home": side == "home", "min": round(pl["MIN"], 1), "form": round(st["L5"] / st["season"], 3) if st["season"] else 1.0,
-                                  "spread": abs(spread) if spread is not None else None, "real": bool(real)}})
+                            "f": {**fz, "z": round((mu - line) / sd, 3)}})  # 🧠 öğrenme için seçim anının özellikleri
     out.sort(key=lambda r: (-r["Yıldız"], -(r["Değer"] if r["Değer"] is not None else r["Olasılık"] - 1)))
-    return out
+    return (out, projs) if want_proj else out
 
 
 def custom_prob(row, line):
